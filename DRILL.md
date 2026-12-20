@@ -1,6 +1,6 @@
 # Rehearse a source restore
 
-Use this drill to check the Git histories for PStack Gatekeeper and PStack Workshop. It uses a temporary test key. Production signing and restore approval stay with the maintainer. Off-site certification and offline builds remain pending.
+Use this drill to check the Git histories for PStack Gatekeeper and PStack Workshop. It uses a temporary test key. Production signing and restore approval stay with the maintainer. For a separate offline build trial, [rebuild the Workshop editor](REBUILD.md). Off-site certification remains pending.
 
 ## Run locally
 
