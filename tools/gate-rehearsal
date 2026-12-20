@@ -1,0 +1,99 @@
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tempfile
+
+TOOLS = Path(__file__).resolve().parent
+PSTACK = "884b44ae4e5d640855115e695a2c9018df8f17b4"
+GO = "go1.25.0.linux-amd64.tar.gz"
+GO_SHA256 = "2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613"
+BUILD = r"""
+git clone -q -b selected /inputs/pstack.bundle pstack
+test "$(git -C pstack rev-parse HEAD)" = "$1"
+tar -xzf "/inputs/$2"
+mkdir proxy pstack-nm-trial
+tar -xzf /inputs/modules.tar.gz -C proxy
+export PATH="$PWD/go/bin:$PATH"
+gate() { python3 -IB pstack/tools/integrations/gate.py "$@"; }
+gate collect --archive /inputs/no-mistakes.tar.gz --proxy proxy --output inputs >&2
+gate build --inputs inputs --output out >&2
+cat out/build-id
+NM_HOME="$PWD/pstack-nm-trial" out/pstack-gatekeeper --version
+for file in inputs/inventory.json out/LICENSE out/pstack-gatekeeper; do
+    test -s "$file"
+    sha256sum "$file" | cut -d' ' -f1
+done
+module=inputs/proxy/gopkg.in/yaml.v3/@v/v3.0.1.zip
+mv "$module" saved.zip
+for control in missing changed; do
+    if [ "$control" = changed ]; then
+        printf modified > "$module"
+    fi
+    if gate build --inputs inputs --output invalid 2>error; then
+        exit 1
+    fi
+    grep -Fxq 'Gatekeeper input inventory mismatch' error
+    echo "$control rejected"
+done
+"""
+
+
+def compare(image, inputs):
+    builds = []
+    for _ in range(2):
+        output = subprocess.check_output([
+            "docker", "run", "--rm", "--pull=never", "--platform", "linux/amd64", "--network", "none",
+            "--user", "ubuntu", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--mount", f"type=bind,src={inputs},dst=/inputs,readonly",
+            image, "env", "-i", "HOME=/home/ubuntu", "PATH=/usr/local/bin:/usr/bin:/bin",
+            "sh", "-ec", BUILD, "build", PSTACK, GO], text=True)
+        build_id, version, inventory, license_hash, executable, *controls = output.splitlines()
+        if (not re.fullmatch("[0-9a-f]{24}", build_id) or not version.strip()
+                or not all(re.fullmatch("[0-9a-f]{64}", value) for value in (inventory, license_hash, executable))
+                or controls != ["missing rejected", "changed rejected"]):
+            raise ValueError("Incomplete Gatekeeper rehearsal")
+        builds.append(dict(buildId=build_id, version=version, inventory=inventory, license=license_hash,
+                           executable=executable, controls=controls))
+    if builds[0] != builds[1]:
+        raise ValueError(f"Gatekeeper builds differ: {builds}")
+    return builds
+
+
+def rehearse(media, key, work):
+    restore = runpy.run_path(str(TOOLS / "restore"))
+    entries = restore["authenticated_inventory"](media, key)
+    restored = work / "restored"
+    restored.mkdir()
+    restore["verify_objects"](media, entries, restored)
+    selection = json.loads((restored / "selection.json").read_bytes())
+    if selection["repositories"]["pstack"]["commit"] != PSTACK or selection["pull_request"]["number"] != 701:
+        raise ValueError("Expected the PStack PR 701 merge")
+    inputs = work / "inputs"
+    inputs.mkdir()
+    inputs.chmod(0o755)
+    for name in ("pstack.bundle", GO, "modules.tar.gz", "no-mistakes.tar.gz"):
+        (restored / name).rename(inputs / name)
+        (inputs / name).chmod(0o444)
+    if hashlib.sha256((inputs / GO).read_bytes()).hexdigest() != GO_SHA256:
+        raise ValueError("Unexpected Go archive digest")
+    environment = runpy.run_path(str(TOOLS / "environment"))["exercise"](restored / "linux")
+    if not environment["dnsDenied"] or not environment["tcpDenied"]:
+        raise ValueError("Missing isolation evidence")
+    builds = compare(environment["image"], inputs)
+    return dict(pstack=PSTACK, environment=environment, goSha256=GO_SHA256, builds=builds)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Rehearse two offline Gatekeeper builds on Linux AMD64.")
+    parser.add_argument("media", type=Path)
+    parser.add_argument("public_key", type=Path)
+    args = parser.parse_args()
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            print(json.dumps(rehearse(args.media, args.public_key, Path(scratch).resolve())))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Gatekeeper rehearsal failed: {error}\n")

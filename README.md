@@ -7,6 +7,8 @@ Release tooling for PStack Gatekeeper and PStack Workshop.
 
 [Rehearse the Linux installer restore](INSTALLER.md) with the pinned skills installer.
 
+[Rehearse two offline Gatekeeper builds](GATE.md) with signed Linux trial media.
+
 [Rebuild the Workshop editor](REBUILD.md) twice offline and compare the archives with npm.
 
 See [Recover a local PStack candidate](BOOTSTRAP.md) for collection, signing, and authenticated offline restore.
