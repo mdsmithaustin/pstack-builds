@@ -1,0 +1,113 @@
+import argparse
+import base64
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+
+
+TOOLS = Path(__file__).resolve().parent
+PINS = TOOLS.parent / "installer"
+restore = runpy.run_path(str(TOOLS / "restore"))
+require = runpy.run_path(str(TOOLS / "collect"))["require"]
+REGISTRY = "registry.npmjs.org"
+LIMIT = 8 * 1024 * 1024
+
+
+def download(name, package):
+    path = f"/{name}/-/{name}-{package['version']}.tgz"
+    require(package["resolved"] == f"https://{REGISTRY}{path}", "unexpected registry URL")
+    connection = http.client.HTTPSConnection(REGISTRY, timeout=60)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        require(response.status == 200, f"{path}: HTTP {response.status}")
+        return response.read(LIMIT + 1)
+    finally:
+        connection.close()
+
+
+def stage(work, inputs=None):
+    for name in ("package.json", "package-lock.json"):
+        data = (PINS / name).read_bytes()
+        if inputs is not None:
+            require(restore["read_metadata"](inputs, name, len(data)) == data, f"changed {name}")
+        (work / name).write_bytes(data)
+
+    packages = json.loads((work / "package-lock.json").read_bytes())["packages"]
+    archives = []
+    skills = packages["node_modules/skills"]
+    for name in ("skills", *skills["dependencies"]):
+        package = packages["node_modules/" + name]
+        filename = f"{name}-{package['version']}.tgz"
+        data = (download(name, package) if inputs is None
+                else restore["read_metadata"](inputs, filename, LIMIT))
+        digest = base64.b64encode(hashlib.sha512(data).digest()).decode()
+        require(package["integrity"] == "sha512-" + digest, f"integrity mismatch: {filename}")
+        archive = work / filename
+        archive.write_bytes(data)
+        archives.append(archive)
+    return archives
+
+
+def exercise(work, inputs, checkout):
+    archives = stage(work, inputs)
+    env = dict(PATH=os.environ["PATH"], HOME=str(work), TMPDIR=str(work),
+               npm_config_cache=str(work / "cache"), npm_config_offline="true",
+               npm_config_ignore_scripts="true", npm_config_audit="false",
+               npm_config_update_notifier="false", DISABLE_TELEMETRY="1")
+
+    def run(*args):
+        return subprocess.check_output(args, env=env, cwd=work, text=True).strip()
+
+    require(run("node", "--version") == "v26.13.1", "expected Node 26.13.1")
+    for archive in archives:
+        run("npm", "cache", "add", archive)
+    run("npm", "ci")
+    run("npm", "ls", "--all")
+    binaries = work / "node_modules/.bin"
+    require(run(binaries / "skills", "--version") == "1.11.0", "unexpected skills version")
+    env["PATH"] = str(binaries) + os.pathsep + env["PATH"]
+    probe = checkout.resolve() / "tools/probe-subagent-install.py"
+    result = subprocess.run([sys.executable, "-IB", probe], env=env, cwd=work, stdout=subprocess.PIPE)
+    report = json.loads(result.stdout)
+    if result.returncode:
+        errors = [f"{case['mode']}: {case['error']}" for case in report["cases"] if "error" in case]
+        raise ValueError("probe failed\n" + "\n".join(errors))
+    require(report["installer"] == "skills@1.11.0", "unexpected probe installer")
+    cases = report["cases"]
+    require(sorted(case["mode"] for case in cases) == ["copy", "symlink"], "missing install mode")
+    count = len(list((checkout / "skills").glob("*/SKILL.md")))
+    for case in cases:
+        require(count and case["skills"] == count and case["integrations"] == "matched",
+                f"installation mismatch: {case['mode']}")
+    print(json.dumps({"installer": report["installer"], "cases": [
+        {key: case[key] for key in ("mode", "skills", "integrations")} for case in cases
+    ]}))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Rehearse recovery of the PStack installer.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    collect = commands.add_parser("collect", help="download pinned npm archives online")
+    collect.add_argument("output", type=Path)
+    trial = commands.add_parser("exercise", help="run the trusted PStack probe with networking denied externally")
+    trial.add_argument("inputs", type=Path)
+    trial.add_argument("checkout", type=Path)
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        if args.command == "collect":
+            with restore["stage_output"](args.output) as staging:
+                archives = stage(staging)
+            print(f"Collected {len(archives)} installer archives in {args.output}")
+        else:
+            with tempfile.TemporaryDirectory() as scratch:
+                exercise(Path(scratch).resolve(), args.inputs, args.checkout)
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Installer trial failed: {error}\n")
