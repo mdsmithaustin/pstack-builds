@@ -1,0 +1,97 @@
+import argparse
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import tempfile
+
+
+TOOLS = Path(__file__).resolve().parent
+drill = runpy.run_path(str(TOOLS / "source-drill"))
+PSTACK = "247c35127050615dfaac658c32e3dfa2f15037ed"
+PLATFORM = "linux/amd64"
+ARCHIVE = "lavish-axi-0.1.100.tgz"
+
+
+def rehearse(source, work):
+    drill["drill"](source, work)
+    selection = json.loads((work / "restored/selection.json").read_bytes())
+    if selection["repositories"]["pstack"]["commit"] != PSTACK or selection["pull_request"]["number"] != 700:
+        raise ValueError("Expected the reviewed PStack PR 700 merge")
+    recipe = work / "recipe"
+    recipe.mkdir()
+    drill["git"](work / "pstack", f"--work-tree={recipe}", "checkout", PSTACK, "--",
+                 "tools", "skills/workshop", "tests/workshop")
+    with (TOOLS / "workshop/Dockerfile").open() as dockerfile:
+        image = subprocess.check_output(["docker", "build", "--platform", PLATFORM, "-q", "-"],
+                                        stdin=dockerfile, text=True).strip()
+    trial(image, recipe)
+
+
+def trial(image, recipe):
+    with ExitStack() as cleanup:
+        def volume():
+            name = subprocess.check_output(["docker", "volume", "create"], text=True).strip()
+            cleanup.callback(subprocess.run, ["docker", "volume", "rm", name], check=True,
+                             stdout=subprocess.DEVNULL)
+            return name
+
+        def run(label, command, *mounts, network="none"):
+            print(f"{label} (network={network})", flush=True)
+            args = ["docker", "run", "--rm", "--platform", PLATFORM, "--network", network,
+                    "--user", "ubuntu", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "--mount", f"type=bind,src={recipe},dst=/recipe,readonly"]
+            for mount in mounts:
+                args.extend(["--mount", "type=volume," + mount])
+            args.extend([image, "env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin",
+                         "sh", "-ec", 'recipe() { python3 -I /recipe/tools/rebuild_workshop.py "$@" >&2; }\n' + command])
+            result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if result.returncode:
+                raise ValueError(f"{label} failed with exit {result.returncode}")
+            return result.stdout.decode("ascii").split()
+
+        inputs = volume()
+        baseline, abi, store, reference = run("Collect", """
+            . /etc/os-release
+            echo "$VERSION_ID"
+            node -p process.versions.modules
+            recipe collect inputs
+            sha256sum inputs/source/store.json inputs/reference/reference.json | cut -d' ' -f1
+        """, f"src={inputs},dst=/home/ubuntu", network="bridge")
+        if not all(re.fullmatch("[a-f0-9]{64}", digest) for digest in (store, reference)):
+            raise ValueError("Invalid inventory digest")
+        if baseline != "24.04" or not re.fullmatch("[0-9]+", abi):
+            raise ValueError("Unexpected build environment")
+        print(f"Ubuntu {baseline} {PLATFORM}, Node ABI {abi}")
+        print(f"Store SHA-256 {store}\nReference SHA-256 {reference}")
+
+        builds = [volume(), volume()]
+        for index, output in enumerate(builds, 1):
+            run(f"Source build {index}", f"recipe source /inputs out --store-digest {store}",
+                f"src={inputs},volume-subpath=inputs/source,dst=/inputs,readonly",
+                f"src={output},dst=/home/ubuntu")
+
+        npm = f"src={inputs},volume-subpath=inputs/reference,dst=/npm,readonly"
+        run("Reference build", f"recipe reference /npm out --reference-digest {reference}", npm)
+        digest, = run("Compare", f"""
+            cmp /one/{ARCHIVE} /two/{ARCHIVE}
+            recipe compare /npm /one/{ARCHIVE} report
+            sha256sum /one/{ARCHIVE} | cut -d' ' -f1
+        """, npm, f"src={builds[0]},volume-subpath=out,dst=/one,readonly",
+             f"src={builds[1]},volume-subpath=out,dst=/two,readonly")
+        if not re.fullmatch("[a-f0-9]{64}", digest):
+            raise ValueError("Invalid archive digest")
+    print(f"Identical editor archives SHA-256 {digest}. Only CLI analytics defaults differ from npm.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Rehearse the Workshop source build on Linux x86-64.")
+    parser.add_argument("source", type=Path, help="trusted tools/collect output directory")
+    args = parser.parse_args()
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            rehearse(args.source, Path(scratch).resolve())
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Rebuild failed: {error}\n")
