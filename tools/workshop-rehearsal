@@ -1,8 +1,9 @@
 import argparse
 import base64
 import hashlib
+import io
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import runpy
 import subprocess
 import tarfile
@@ -12,12 +13,16 @@ TOOLS = Path(__file__).resolve().parent
 PSTACK = "5e6451bca2f03aeb6fa909f2fc6becb7b5ad3798"
 LOCK = "70321789dc972fc35bb64fb41632081da182fde8c953f22886fcc006198fa60a"
 PILOT = "bbf3c3ee77da00aaef2c2869a5afd2dfb712bcbac85c5c6f242f01faa9697c91"
+SOURCE_MANIFEST = "3121d3354f082dc65f8ac378dcd9cf1f01f6500ce5365c3e684ac267c57cbd8f"
 BUILD = r"""
+mkdir recovered
+tar -xf /inputs/source.tar -C recovered
+store=$(sha256sum recovered/source/store.json)
 git clone -q -b selected /inputs/pstack.bundle pstack
 test "$(git -C pstack rev-parse HEAD)" = "$1"
-tar -xzf /inputs/workshop-linux-source.tar.gz
-store=$(sha256sum source/store.json)
-python3 -IB pstack/tools/rebuild_workshop.py workshop source out --store-digest "${store%% *}" >build.log
+status=$(git -C pstack status --porcelain --untracked-files=all)
+test -z "$status"
+python3 -IB pstack/tools/rebuild_workshop.py workshop recovered/source out --store-digest "${store%% *}" >build.log
 head -n 1 build.log
 archive=out/lavish-axi-0.1.100.tgz
 digest=$(jq -er .archive_sha256 out/build.json)
@@ -37,6 +42,32 @@ if trial "$(printf '%064d' 0)" /inputs/runtime 2>changed; then exit 1; fi
 grep -Eq '^ValueError: SHA-256 mismatch: /tmp/[^/]+/lavish-axi-0\.1\.100\.tgz$' changed
 echo 'changed digest rejected'
 """
+
+
+def stage_source(source, output):
+    files = {}
+    directories = set()
+    with tarfile.open(source, "r:gz") as archive, tarfile.open(output, "x:") as staged:
+        for member in archive:
+            name = member.name
+            if name in files or name in directories:
+                raise ValueError(f"Duplicate Workshop source member: {name}")
+            if member.isdir():
+                directories.add(name)
+                continue
+            if not member.isfile():
+                raise ValueError(f"Expected regular Workshop source file: {name}")
+            data = archive.extractfile(member).read()
+            files[name] = (member.mode, hashlib.sha256(data).hexdigest())
+            clean = tarfile.TarInfo(name)
+            clean.mode = member.mode
+            clean.size = len(data)
+            staged.addfile(clean, io.BytesIO(data))
+    manifest = json.dumps(files, sort_keys=True).encode()
+    parents = {str(parent) for name in files for parent in PurePosixPath(name).parents if parent.parts}
+    if hashlib.sha256(manifest).hexdigest() != SOURCE_MANIFEST or not directories <= parents:
+        raise ValueError("Unexpected Workshop source inventory")
+    output.chmod(0o444)
 
 
 def stage_runtime(reference, runtime):
@@ -98,9 +129,9 @@ def rehearse(media, key, work):
     inputs.mkdir()
     inputs.chmod(0o755)
     stage_runtime(restored / "workshop-linux-reference.tar", inputs / "runtime")
-    for name in ("pstack.bundle", "workshop-linux-source.tar.gz"):
-        (restored / name).rename(inputs / name)
-        (inputs / name).chmod(0o444)
+    stage_source(restored / "workshop-linux-source.tar.gz", inputs / "source.tar")
+    (restored / "pstack.bundle").rename(inputs / "pstack.bundle")
+    (inputs / "pstack.bundle").chmod(0o444)
     environment = runpy.run_path(str(TOOLS / "environment"))["exercise"](restored / "linux")
     if not environment["dnsDenied"] or not environment["tcpDenied"]:
         raise ValueError("Missing isolation evidence")

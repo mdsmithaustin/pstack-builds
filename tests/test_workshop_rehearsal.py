@@ -90,3 +90,38 @@ class WorkshopRehearsal(unittest.TestCase):
         self.assertEqual(first["isolation"], {"dnsDenied": True, "tcpDenied": True})
         self.assertEqual(first["trial"], "Packed Workshop listener, brief and Figma routes passed.")
         self.assertEqual(first["controls"], ["missing dependency rejected", "changed digest rejected"])
+
+
+class WorkshopSource(unittest.TestCase):
+    def test_only_reviewed_files_reach_the_build(self):
+        """WD-4 "Repeat from scratch with the published Lavish tarball and prior editor output physically absent." """
+        stage = runpy.run_path(str(CLI))["stage_source"]
+        name = "source/source.tgz"
+        manifest = {name: [0o644, hashlib.sha256(b"source").hexdigest()]}
+        expected = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+        for extra in (None, "source/previous/editor.tgz", name, "source/link", "other/"):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                source = Path(tmp) / "source.tar.gz"
+                staged = Path(tmp) / "source.tar"
+                with tarfile.open(source, "w:gz") as archive:
+                    member = tarfile.TarInfo(name)
+                    member.size = 6
+                    member.mtime = 1234
+                    archive.addfile(member, io.BytesIO(b"source"))
+                    if extra:
+                        other = tarfile.TarInfo(extra)
+                        if extra == "source/link":
+                            other.type = tarfile.SYMTYPE
+                            other.linkname = name
+                        elif extra.endswith("/"):
+                            other.type = tarfile.DIRTYPE
+                        archive.addfile(other)
+                with patch.dict(stage.__globals__, SOURCE_MANIFEST=expected):
+                    if extra:
+                        with self.assertRaises(ValueError):
+                            stage(source, staged)
+                    else:
+                        stage(source, staged)
+                        with tarfile.open(staged) as archive:
+                            self.assertEqual(archive.getnames(), [name])
+                            self.assertEqual(archive.extractfile(name).read(), b"source")

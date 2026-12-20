@@ -13,6 +13,9 @@ Keep inputs, logs and results private. Production signing and restore approval s
    * Use the [PStack collection recipe](https://github.com/mdsmithaustin/pstack/blob/5e6451bca2f03aeb6fa909f2fc6becb7b5ad3798/tools/rebuild_workshop.md)
      with the Linux image. Archive the resulting `source/` directory as `workshop-linux-source.tar.gz`
      and `reference/` as `workshop-linux-reference.tar`. Preserve both directory names and file modes.
+     Use only the collected files. The driver checks the source and frozen store against
+     a pinned inventory of file paths, modes and SHA-256 hashes. Archive order and timestamps
+     can change. If the inventory check fails, restore the original collection and retry.
 
 2. Disable external networking. Run the command at the trusted checkout root.
 
@@ -27,6 +30,8 @@ Keep inputs, logs and results private. Production signing and restore approval s
    dependency and a changed archive digest.
 
 The driver authenticates all objects before loading the image. Each fresh container gets only
-the Git bundle, source archive and verified runtime tarballs. The npm editor stays outside.
+the Git bundle, a fresh archive of verified source files and store, and verified runtime tarballs.
+The driver unpacks the archive separately and checks the Git revision and clean checkout
+before running the recipe. The npm editor stays outside.
 The trial checks the prepared CLI, client and server against the rebuilt package in a disposable session.
 Docker retains the image. Browser parity, release qualification and off-site certification remain pending.
