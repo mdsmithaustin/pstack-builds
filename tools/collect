@@ -66,13 +66,19 @@ def trunk(repo):
     return sha(branch["commit"]["sha"])
 
 
+def github_id(value):
+    require(type(value) is int and value > 0, "expected a positive GitHub ID")
+    return value
+
+
 def reviewed(commit):
     pulls = api(PSTACK, f"/commits/{commit}/pulls?per_page=100")
     matches = [pr for pr in pulls if pr["merge_commit_sha"] == commit and pr["merged_at"]]
     require(len(matches) == 1, "expected one merged PR for this commit")
     pr = matches[0]
-    number = pr["number"]
-    require(type(number) is int and number > 0 and pr["state"] == "closed"
+    number = github_id(pr["number"])
+    branch = pr["head"]["ref"]
+    require(isinstance(branch, str) and branch and pr["state"] == "closed"
             and pr["base"]["ref"] == "main" and official(PSTACK, pr["base"]["repo"])
             and official(PSTACK, pr["head"]["repo"]), "expected a PStack PR into main")
     head = sha(pr["head"]["sha"])
@@ -82,6 +88,15 @@ def reviewed(commit):
             and runs["total_count"] == len(runs["workflow_runs"]), "incomplete check history")
     evidence = {}
     base = sha(pr["base"]["sha"])
+    by_suite = {}
+    run_ids = set()
+    for run in runs["workflow_runs"]:
+        suite = github_id(run["check_suite_id"])
+        run_id = github_id(run["id"])
+        require(suite not in by_suite and run_id not in run_ids, "ambiguous workflow run")
+        by_suite[suite] = run
+        run_ids.add(run_id)
+    check_ids = set()
     workflows = {}
     for name, path in JOBS.items():
         jobs = [job for job in checks["check_runs"] if job["name"] == name]
@@ -90,30 +105,29 @@ def reviewed(commit):
         require(job["app"]["id"] == ACTIONS and job["app"]["slug"] == "github-actions"
                 and job["head_sha"] == head and job["status"] == "completed"
                 and job["conclusion"] == "success", f"unverified check {name}")
-        suite_id = job["check_suite"]["id"]
-        require(type(suite_id) is int and suite_id > 0, f"missing check suite for {name}")
-        suites = [run for run in runs["workflow_runs"]
-                  if type(run["check_suite_id"]) is int and run["check_suite_id"] == suite_id]
-        require(len(suites) == 1, f"missing or ambiguous run for {name}")
-        run = suites[0]
+        check_id = github_id(job["id"])
+        require(check_id not in check_ids, "duplicate check ID")
+        check_ids.add(check_id)
+        suite = github_id(job["check_suite"]["id"])
+        require(suite in by_suite, f"missing run for {name}")
+        run = by_suite[suite]
         require(run["path"] == path and run["event"] == "pull_request"
                 and run["head_sha"] == head and run["status"] == "completed"
                 and run["conclusion"] == "success" and official(PSTACK, run["head_repository"])
-                and run["head_branch"] == pr["head"]["ref"]
+                and run["head_branch"] == branch
                 and pr["created_at"] <= run["created_at"] <= job["completed_at"]
                 <= run["updated_at"] <= pr["merged_at"],
                 f"unexpected workflow for {name}")
         for links in (job["pull_requests"], run["pull_requests"]):
             require(isinstance(links, list) and len(links) <= 1, "ambiguous PR links")
             for link in links:
-                require(link["number"] == number and link["head"]["sha"] == head
+                require(github_id(link["number"]) == number and link["head"]["sha"] == head
+                        and link["head"].get("ref", branch) == branch
                         and link["base"]["ref"] == "main" and link["base"]["sha"] == base,
                         f"wrong PR for {name}")
-        workflows[name] = run
-        evidence[name] = {"run": run["id"], "check": job["id"], "conclusion": "success"}
-    require(evidence["skills"]["run"] == evidence["skills-integrations / verify"]["run"],
-            "integration and skills checks came from different runs")
-    references = workflows["skills"]["referenced_workflows"]
+        require(workflows.setdefault(path, run) is run, f"checks came from different runs of {path}")
+        evidence[name] = {"run": run["id"], "check": check_id, "conclusion": "success"}
+    references = workflows[JOBS["skills"]]["referenced_workflows"]
     integrations = [ref for ref in references if ref["ref"] == f"refs/pull/{number}/merge"
                     and ref["path"] == f"{PSTACK}/.github/workflows/integration-build.yml@{ref['sha']}"]
     require(len(integrations) == 1, "missing or ambiguous integration test merge")

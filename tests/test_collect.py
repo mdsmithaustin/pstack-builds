@@ -169,6 +169,30 @@ class CollectionTests(unittest.TestCase):
         report = json.loads((self.output / "selection.json").read_text())
         self.assertEqual(report["pull_request"]["test_merge"], self.reference["sha"])
 
+    def test_identity_reject_split_lint_runs(self):
+        self.runs[0]["id"] = None
+        self.runs.append(dict(self.runs[0], check_suite_id=3))
+        url = f"{PSTACK}/actions/runs?event=pull_request&head_sha={self.head}&per_page=100"
+        self.responses[url]["total_count"] = len(self.runs)
+        self.jobs[2]["check_suite"]["id"] = 3
+        self.reject()
+        self.runs[0]["id"] = 1
+        self.runs[2]["id"] = 3
+        self.reject()
+
+    def test_identity_reject_invalid_ids(self):
+        for records in (self.jobs, self.runs):
+            for value in (None, records[0]["id"], True, 0):
+                with self.subTest(name=records[1].get("name", "workflow"), value=value), \
+                        patch.dict(records[1], id=value):
+                    self.output = self.root / f"out-{records[1].get('name', 'workflow')}-{value}"
+                    self.reject()
+
+    def test_identity_reject_conflicting_link_branch(self):
+        link = self.runs[0]["pull_requests"][0]
+        self.jobs[0]["pull_requests"] = [dict(link, head={"sha": self.head, "ref": "other"})]
+        self.reject()
+
     def test_reject_missing_check_suite(self):
         self.jobs[1]["check_suite"]["id"] = None
         self.runs[1]["check_suite_id"] = None

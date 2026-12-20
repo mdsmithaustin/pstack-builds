@@ -17,11 +17,13 @@ Use a trusted PStack Builds checkout with Python 3.10 or later, Git, and public 
 
 Use a same-repository PStack PR into protected `main`. The active rules must require GitHub Actions checks `skills` and `skill-checks`. The collector also requires `skills-integrations / verify` in the same lint run as `skills`. The collector rejects any required check outside those three or from another provider. All three must succeed on the PR head before the PR merges.
 
-GitHub can return empty PR lists for completed runs. The collector checks the repository, branch, head SHA, and run times for each workflow. It rejects conflicting PR links, missing check suite IDs, and checks completed outside their workflow run. It verifies the integration workflow's test merge against the PR number, base, head, and selected tree.
+GitHub can return empty PR lists for completed runs. The collector checks the repository, branch, head SHA, and run times for each workflow. Each selected check needs a distinct positive ID and must finish within its workflow run. Workflow runs need distinct positive run IDs and check suite IDs. The collector matches each check to its run by suite ID.
+
+When a check or workflow includes a PR link, the PR number, both commit SHAs, base branch, and any supplied head branch must match. The collector verifies the integration workflow's test merge against the PR number, base, head, and selected tree.
 
 If the tested base differs from the merge parent or the PR head lacks that base, select a PR tested against the current base. If the two tree IDs differ, review the changes and test a new PR. Even a documentation change can affect distributed files.
 
-If GitHub limits requests or a branch advances during collection, retry with a fresh output path. Missing, ambiguous, or paginated evidence blocks collection. Never substitute a branch name or a fork.
+If GitHub limits requests or a branch advances during collection, retry with a fresh output path. The collector rejects paginated responses and requires exactly one result for each named check. Never substitute a branch name or a fork.
 
 ## Check a selection in Actions
 
