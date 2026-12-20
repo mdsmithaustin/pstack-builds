@@ -5,8 +5,11 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
+
+stage_output = runpy.run_path(str(Path(__file__).with_name("restore")))["stage_output"]
 
 PSTACK = "mdsmithaustin/pstack"
 BUILDS = "mdsmithaustin/pstack-builds"
@@ -87,22 +90,25 @@ def reviewed(commit):
         require(job["app"]["id"] == ACTIONS and job["app"]["slug"] == "github-actions"
                 and job["head_sha"] == head and job["status"] == "completed"
                 and job["conclusion"] == "success", f"unverified check {name}")
+        suite_id = job["check_suite"]["id"]
+        require(type(suite_id) is int and suite_id > 0, f"missing check suite for {name}")
         suites = [run for run in runs["workflow_runs"]
-                  if run["check_suite_id"] == job["check_suite"]["id"]]
+                  if type(run["check_suite_id"]) is int and run["check_suite_id"] == suite_id]
         require(len(suites) == 1, f"missing or ambiguous run for {name}")
         run = suites[0]
         require(run["path"] == path and run["event"] == "pull_request"
                 and run["head_sha"] == head and run["status"] == "completed"
                 and run["conclusion"] == "success" and official(PSTACK, run["head_repository"])
                 and run["head_branch"] == pr["head"]["ref"]
-                and pr["created_at"] <= run["created_at"] <= run["updated_at"] <= pr["merged_at"],
+                and pr["created_at"] <= run["created_at"] <= job["completed_at"]
+                <= run["updated_at"] <= pr["merged_at"],
                 f"unexpected workflow for {name}")
-        links = run["pull_requests"]
-        require(isinstance(links, list) and len(links) <= 1, "ambiguous PR links")
-        for link in links:
-            require(link["number"] == number and link["head"]["sha"] == head
-                    and link["base"]["ref"] == "main" and link["base"]["sha"] == base,
-                    f"wrong PR for {name}")
+        for links in (job["pull_requests"], run["pull_requests"]):
+            require(isinstance(links, list) and len(links) <= 1, "ambiguous PR links")
+            for link in links:
+                require(link["number"] == number and link["head"]["sha"] == head
+                        and link["base"]["ref"] == "main" and link["base"]["sha"] == base,
+                        f"wrong PR for {name}")
         workflows[name] = run
         evidence[name] = {"run": run["id"], "check": job["id"], "conclusion": "success"}
     require(evidence["skills"]["run"] == evidence["skills-integrations / verify"]["run"],
@@ -146,24 +152,22 @@ def fetch(directory, repo, commit, tip):
 def collect(commit, builds, output):
     tip = trunk(PSTACK)
     pr = reviewed(commit)
-    require(not output.exists(), "output already exists")
-    with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
+    with stage_output(output.absolute()) as stage, tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         work = Path(tmp).resolve()
         source = work / "pstack"
         selected = fetch(source, PSTACK, commit, tip)
         git(source, "-c", "http.followRedirects=false", "fetch", "--no-tags",
             f"https://github.com/{PSTACK}.git", f"refs/pull/{pr['number']}/head:refs/heads/tested")
         require(git(source, "rev-parse", "tested") == pr["head"], "PR head changed")
-        require(pr["tree"] == git(source, "rev-parse", "tested^{tree}"),
-                "integration test tree differs from PR head")
+        head_tree = git(source, "rev-parse", "tested^{tree}")
+        require(pr["tree"] == head_tree,
+                f"tested tree {pr['tree']} differs from PR head tree {head_tree}")
         require(pr["tree"] == selected["tree"],
                 f"tested tree {pr['tree']} differs from selected tree {selected['tree']}")
         require(git(source, "rev-parse", commit + "^1") == pr["base"], "merge base changed")
         git(source, "merge-base", "--is-ancestor", pr["base"], pr["head"])
         records = {"pstack": selected, "pstack-builds": fetch(
             work / "pstack-builds", BUILDS, builds, trunk(BUILDS))}
-        stage = work / "output"
-        stage.mkdir()
         for name, record in records.items():
             bundle = stage / (name + ".bundle")
             refs = ["refs/heads/selected"]
@@ -184,7 +188,6 @@ def collect(commit, builds, output):
             record["size"] = bundle.stat().st_size
         report = {"repositories": records, "pull_request": pr}
         (stage / "selection.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
-        stage.rename(output)
     print(f"Collected PStack {commit} and PStack Builds {builds} at tested PStack tree {pr['tree']}")
 
 

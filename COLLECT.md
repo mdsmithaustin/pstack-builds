@@ -1,6 +1,6 @@
 # Stage both source histories
 
-Use a trusted PStack Builds checkout with Python 3.10 or later, Git, and public access to GitHub. Choose a new output path under a private directory. Keep earlier release bundles for rollback.
+Use a trusted PStack Builds checkout with Python 3.10 or later, Git, and public access to GitHub. Choose a new output path under a private directory. The collector uses `tools/restore` to prevent replacement of existing directories. Use a filesystem that supports exclusive directory renames with Linux `renameat2` or macOS `renamex_np`. Keep earlier release bundles for rollback.
 
 1. Get the full lowercase merge SHA for a PStack PR and the full PStack Builds SHA on protected `main`. Both commits must be on the first-parent history of their official repositories.
 2. Run the collector with those SHAs. This example uses PStack PR 698 and PStack Builds PR 1.
@@ -15,9 +15,9 @@ Use a trusted PStack Builds checkout with Python 3.10 or later, Git, and public 
 
 ## Resolve a rejected selection
 
-Use a same-repository PStack PR into protected `main`. The active rules must require GitHub Actions checks `skills` and `skill-checks`. The collector also requires `skills-integrations / verify` in the same lint run as `skills`. All three must succeed on the PR head before the PR merges.
+Use a same-repository PStack PR into protected `main`. The active rules must require GitHub Actions checks `skills` and `skill-checks`. The collector also requires `skills-integrations / verify` in the same lint run as `skills`. The collector rejects any required check outside those three or from another provider. All three must succeed on the PR head before the PR merges.
 
-GitHub can return empty PR lists for completed runs. The collector checks the repository, branch, head SHA, and run times for each workflow. It verifies the integration workflow's test merge against the PR number, base, head, and selected tree.
+GitHub can return empty PR lists for completed runs. The collector checks the repository, branch, head SHA, and run times for each workflow. It rejects conflicting PR links, missing check suite IDs, and checks completed outside their workflow run. It verifies the integration workflow's test merge against the PR number, base, head, and selected tree.
 
 If the tested base differs from the merge parent or the PR head lacks that base, select a PR tested against the current base. If the two tree IDs differ, review the changes and test a new PR. Even a documentation change can affect distributed files.
 

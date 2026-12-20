@@ -91,6 +91,7 @@ class CollectionTests(unittest.TestCase):
         for i, name in enumerate(("skills", "skill-checks", "skills-integrations / verify"), 1):
             self.jobs.append({"id": i, "name": name, "status": "completed", "conclusion": "success",
                               "head_sha": self.head, "app": {"id": 15368, "slug": "github-actions"},
+                              "completed_at": "2026-12-20T09:01:59Z", "pull_requests": [],
                               "check_suite": {"id": 2 if i == 2 else 1}})
         self.responses[f"{PSTACK}/commits/{self.head}/check-runs?filter=latest&per_page=100"] = {
             "total_count": 3, "check_runs": self.jobs}
@@ -167,6 +168,48 @@ class CollectionTests(unittest.TestCase):
         self.invoke()
         report = json.loads((self.output / "selection.json").read_text())
         self.assertEqual(report["pull_request"]["test_merge"], self.reference["sha"])
+
+    def test_reject_missing_check_suite(self):
+        self.jobs[1]["check_suite"]["id"] = None
+        self.runs[1]["check_suite_id"] = None
+        self.reject()
+
+    def test_reject_contradictory_check_links(self):
+        self.runs[1]["pull_requests"] = []
+        self.jobs[1]["pull_requests"] = [{"number": 699, "head": {"sha": self.head},
+                                         "base": {"ref": "dev", "sha": self.previous[PSTACK]}}]
+        self.reject()
+
+    def test_reject_late_check(self):
+        self.jobs[1]["completed_at"] = "2026-12-20T11:00:00Z"
+        self.reject()
+
+    def test_report_integration_and_head_trees(self):
+        head_tree = self.merge["tree"]["sha"]
+        self.merge["tree"]["sha"] = self.commit
+        self.reject()
+        for tree in (head_tree, self.commit):
+            self.assertIn(tree, self.err.getvalue())
+
+    def test_preserve_existing_empty_output(self):
+        self.output.mkdir()
+        with self.assertRaises(SystemExit) as failure:
+            self.invoke()
+        self.assertNotEqual(failure.exception.code, 0)
+        self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_preserve_concurrent_empty_output(self):
+        write = Path.write_text
+
+        def race(path, *args, **kwargs):
+            if path.name == "selection.json":
+                self.output.mkdir()
+            return write(path, *args, **kwargs)
+
+        with patch.object(Path, "write_text", race), self.assertRaises(SystemExit) as failure:
+            self.invoke()
+        self.assertNotEqual(failure.exception.code, 0)
+        self.assertEqual(list(self.output.iterdir()), [])
 
     def test_reject_non_commits_and_unmerged_pr(self):
         for value in ("main", self.commit[:12], "a" * 40 + "\n", "--help"):
