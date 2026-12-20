@@ -12,6 +12,8 @@ pins Ubuntu and Node by digest. Ubuntu package versions can change on a later
 build. Keep the exact image with its layers and package list.
 
 Choose a new directory outside Git under an existing private directory.
+The destination filesystem must support exclusive directory renames.
+The host must provide Linux `renameat2` or macOS `renamex_np`.
 Stop if the command exits nonzero or prints no image ID.
 
 ```sh
