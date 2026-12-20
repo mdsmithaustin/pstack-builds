@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+
+TOOLS = Path(__file__).resolve().parent
+PLATFORM = "linux/amd64"
+ARCHIVE = "linux-image.tar"
+PROBE = r"""
+import json, os, platform, socket, subprocess
+from pathlib import Path
+
+status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
+if os.getuid() == 0 or int(status["CapEff"], 16) or len(Path("/proc/net/route").read_text().splitlines()) > 1:
+    raise SystemExit("Expected a nonroot process without capabilities and no external routes")
+release = platform.freedesktop_os_release()
+if (release["ID"], release["VERSION_ID"], platform.machine()) != ("ubuntu", "24.04", "x86_64"):
+    raise SystemExit("Expected Ubuntu 24.04 x86-64")
+node = subprocess.check_output(["node", "-p", "process.version + ' ' + process.versions.modules"], text=True)
+if node.strip() != "v26.13.1 147":
+    raise SystemExit("Unexpected Node version or ABI")
+try:
+    socket.getaddrinfo("example.com", 443)
+except socket.gaierror as error:
+    dns = str(error)
+else:
+    raise SystemExit("External DNS succeeded")
+try:
+    socket.create_connection(("1.1.1.1", 443), timeout=3)
+except OSError as error:
+    tcp = str(error)
+else:
+    raise SystemExit("External TCP succeeded")
+print(json.dumps(dict(uid=os.getuid(), dnsDenied=dns, tcpDenied=tcp)), flush=True)
+subprocess.run(["dpkg-query", "-W", "-f=${binary:Package}\t${Version}\n"], check=True)
+"""
+
+
+def probe(image):
+    output = subprocess.check_output([
+        "docker", "run", "--rm", "--pull=never", "--platform", PLATFORM, "--network", "none",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "ubuntu",
+        image, "python3", "-I", "-c", PROBE])
+    evidence, packages = output.split(b"\n", 1)
+    return json.loads(evidence), packages
+
+
+def digests(directory):
+    hashes = {}
+    for name in (ARCHIVE, "Dockerfile", "packages.tsv"):
+        digest = hashlib.sha256()
+        with (directory / name).open("rb") as source:
+            while chunk := source.read(1024 * 1024):
+                digest.update(chunk)
+        hashes[name] = digest.hexdigest()
+    return hashes
+
+
+def collect(directory):
+    if any((parent / ".git").exists() for parent in directory.resolve().parents):
+        raise ValueError("Choose a directory outside Git")
+    with runpy.run_path(str(TOOLS / "restore"))["stage_output"](directory) as stage:
+        definition = (TOOLS / "workshop/Dockerfile").read_bytes()
+        (stage / "Dockerfile").write_bytes(definition)
+        image = subprocess.check_output([
+            "docker", "build", "--platform", PLATFORM, "--provenance=false", "--load", "-q", "-"
+        ], input=definition).decode().strip()
+        _, packages = probe(image)
+        (stage / "packages.tsv").write_bytes(packages)
+        subprocess.run(["docker", "save", "-o", stage / ARCHIVE, image], check=True)
+        receipt = {"image": image, "sha256": digests(stage)}
+        (stage / "receipt.json").write_text(json.dumps(receipt) + "\n")
+    return receipt
+
+
+def exercise(directory):
+    receipt = json.loads((directory / "receipt.json").read_bytes())
+    image = receipt["image"]
+    if not re.fullmatch("sha256:[0-9a-f]{64}", image) or receipt["sha256"] != digests(directory):
+        raise ValueError("Invalid image ID or media digest mismatch")
+    loaded = subprocess.check_output(["docker", "load", "-i", directory / ARCHIVE], text=True)
+    if loaded.strip() != f"Loaded image ID: {image}":
+        raise ValueError("Docker did not load the expected image ID")
+    evidence, packages = probe(image)
+    if packages != (directory / "packages.tsv").read_bytes():
+        raise ValueError("Installed packages differ from the inventory")
+    return dict(image=image, platform=PLATFORM, ubuntu="24.04", node="26.13.1", abi=147,
+                network="none", capDrop="ALL", **evidence)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Stage or exercise trusted local Linux trial media.")
+    parser.add_argument("action", choices=["collect", "exercise"])
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args()
+    try:
+        result = collect(args.directory) if args.action == "collect" else exercise(args.directory)
+        print(json.dumps(result))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Environment trial failed: {error}\n")

@@ -3,6 +3,8 @@ Release tooling for PStack Gatekeeper and PStack Workshop.
 
 [Stage both source histories](COLLECT.md) and [rehearse a source restore](DRILL.md) with a temporary test key.
 
+[Retain and exercise the Linux build image](ENVIRONMENT.md) for both products.
+
 [Rehearse the Linux installer restore](INSTALLER.md) with the pinned skills installer.
 
 [Rebuild the Workshop editor](REBUILD.md) twice offline and compare the archives with npm.
