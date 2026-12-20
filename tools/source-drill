@@ -1,0 +1,95 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+TOOLS = Path(__file__).resolve().parent
+restore = runpy.run_path(str(TOOLS / "restore"))
+collector = runpy.run_path(str(TOOLS / "collect"))
+git = collector["git"]
+require = collector["require"]
+REPOS = {"pstack": collector["PSTACK"], "pstack-builds": collector["BUILDS"]}
+
+
+def allowlist(source):
+    data = restore["read_metadata"](source, "selection.json", restore["MAX_INVENTORY"])
+    selection = json.loads(data, object_pairs_hook=restore["unique_keys"])
+    components = sorted(restore["COMPONENTS"])
+    digest = hashlib.sha256(data).hexdigest()
+    files = [dict(name="selection.json", size=len(data), sha256=digest,
+                  origin=f"tools/collect@sha256:{digest}", license="NOASSERTION", components=components)]
+    for name, repo in REPOS.items():
+        record = selection["repositories"][name]
+        require(record["repository"] == repo, f"unexpected repository for {name}")
+        commit = collector["sha"](record["commit"])
+        files.append(dict(name=name + ".bundle", size=record["size"], sha256=record["sha256"],
+                          origin=f"{repo}@{commit}", license="NOASSERTION", components=components))
+    return {"schema": 1, "files": files}
+
+
+def check_history(output):
+    selection = json.loads((output / "selection.json").read_bytes())
+    pr = selection["pull_request"]
+    for name in REPOS:
+        record = selection["repositories"][name]
+        repo = output.parent / name
+        git(output, "clone", "--bare", str(output / (name + ".bundle")), str(repo))
+        git(repo, "fsck", "--full", "--strict")
+        require(git(repo, "rev-parse", "--is-shallow-repository") == "false", "shallow history")
+        selected = "refs/heads/selected"
+        require(git(repo, "rev-parse", selected + "^{commit}") == record["commit"]
+                and git(repo, "rev-parse", selected + "^{tree}") == record["tree"],
+                f"wrong selected commit or tree for {name}")
+        if name == "pstack":
+            tested = "refs/heads/tested"
+            require(git(repo, "rev-parse", tested + "^{commit}") == pr["head"]
+                    and git(repo, "rev-parse", tested + "^{tree}") == pr["tree"] == record["tree"]
+                    and git(repo, "rev-parse", selected + "^1") == pr["base"],
+                    "wrong tested head, tree or base")
+            git(repo, "merge-base", "--is-ancestor", selected + "^1", tested)
+        print(f"{name} selected {record['commit']} tree {record['tree']}")
+    print(f"Source rehearsal passed for tested PStack head {pr['head']}")
+
+
+def drill(source, work):
+    candidate = work / "candidate"
+    allow = work / "allowlist.json"
+    allow.write_text(json.dumps(allowlist(source)))
+    verifier = [sys.executable, "-I", TOOLS / "restore"]
+    env = {"PATH": os.environ["PATH"], "HOME": str(work)}
+    subprocess.run([*verifier, "collect", "--input-dir", source, "--allowlist", allow,
+                    "--output", candidate], check=True, env=env)
+
+    public = work / "public.pem"
+    with tempfile.TemporaryDirectory(dir=work) as keys:
+        key = Path(keys) / "test.pem"
+        subprocess.run(["openssl", "genrsa", "-out", key, "2048"], check=True, env=env)
+        subprocess.run(["openssl", "rsa", "-in", key, "-pubout", "-out", public], check=True, env=env)
+        subprocess.run(["openssl", "dgst", "-sha256", "-sign", key, "-out", candidate / "inventory.sig",
+                        candidate / "inventory.json"], check=True, env=env)
+
+    media = work / "copy"
+    shutil.copytree(candidate, media)
+    output = work / "restored"
+    inputs = ["--media", media, "--public-key", public]
+    subprocess.run([*verifier, "verify", *inputs], check=True, env=env)
+    subprocess.run([*verifier, "unpack", *inputs, "--output", output], check=True, env=env)
+    check_history(output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Rehearse a local restore of both collected source histories.")
+    parser.add_argument("source", type=Path, help="trusted tools/collect output directory")
+    args = parser.parse_args()
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            drill(args.source, Path(scratch).resolve())
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Source rehearsal failed: {error}\n")

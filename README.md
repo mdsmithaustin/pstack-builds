@@ -1,9 +1,11 @@
 # pstack-builds
 Release tooling for PStack Gatekeeper and PStack Workshop.
 
+[Stage both source histories](COLLECT.md) and [rehearse a source restore](DRILL.md) with a temporary test key.
+
 See [Recover a local PStack candidate](BOOTSTRAP.md) for collection, signing, and authenticated offline restore.
 
-Run the recovery tests with Python 3.10 or later and OpenSSL installed.
+Run the recovery tests with Python 3.10 or later, Git, and OpenSSL installed.
 
 ```sh
 python3 -B -m unittest discover -s tests -v
