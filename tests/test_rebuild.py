@@ -24,7 +24,7 @@ class RebuildTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn(b"Collect (network=", result.stdout)
 
-    def exercise(self, fail=None):
+    def exercise(self, fail=None, probe=None):
         volumes = iter(["inputs", "first", "second"])
         removed = []
         runs = []
@@ -41,6 +41,10 @@ class RebuildTests(unittest.TestCase):
                 stdout = b"24.04 147 " + b"a" * 64 + b" " + b"b" * 64
             if "recipe compare " in args[-1]:
                 stdout = b"c" * 64
+            if "recipe source " in args[-1] or "recipe reference " in args[-1]:
+                stdout = b'{"dnsDenied":true,"tcpDenied":true}\n::warning::candidate\n'
+                if len(runs) == fail and probe is not None:
+                    return subprocess.CompletedProcess(args, 0, probe)
             if len(runs) == fail:
                 return subprocess.CompletedProcess(args, 1, b"::warning::candidate")
             return subprocess.CompletedProcess(args, 0, stdout)
@@ -56,6 +60,9 @@ class RebuildTests(unittest.TestCase):
             else:
                 TRIAL("image", "/recipe")
                 self.assertIn("c" * 64, output.getvalue())
+                self.assertNotIn("::warning::", output.getvalue())
+                for label in ("Source build 1", "Source build 2", "Reference build"):
+                    self.assertIn(f"{label} DNS denied, TCP denied", output.getvalue())
         self.assertCountEqual(removed, ["inputs"] if fail == 1 else ["inputs", "first", "second"])
         return runs
 
@@ -79,3 +86,9 @@ class RebuildTests(unittest.TestCase):
         for step in range(1, 6):
             with self.subTest(step=step):
                 self.exercise(fail=step)
+
+    def test_reject_missing_or_failed_network_probes(self):
+        for step in (2, 3, 4):
+            for probe in (b"", b'{"dnsDenied":true,"tcpDenied":false}', b'{"dnsDenied":false,"tcpDenied":true}'):
+                with self.subTest(step=step, probe=probe):
+                    self.exercise(fail=step, probe=probe)

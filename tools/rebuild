@@ -38,7 +38,7 @@ def trial(image, recipe):
                              stdout=subprocess.DEVNULL)
             return name
 
-        def run(label, command, *mounts, network="none"):
+        def run(label, command, *mounts, network="none", check_probe=False):
             print(f"{label} (network={network})", flush=True)
             args = ["docker", "run", "--rm", "--platform", PLATFORM, "--network", network,
                     "--user", "ubuntu", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
@@ -46,10 +46,15 @@ def trial(image, recipe):
             for mount in mounts:
                 args.extend(["--mount", "type=volume," + mount])
             args.extend([image, "env", "-i", "PATH=/usr/local/bin:/usr/bin:/bin",
-                         "sh", "-ec", 'recipe() { python3 -I /recipe/tools/rebuild_workshop.py "$@" >&2; }\n' + command])
+                         "sh", "-ec", 'recipe() { python3 -I /recipe/tools/rebuild_workshop.py "$@"; }\n' + command])
             result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if result.returncode:
                 raise ValueError(f"{label} failed with exit {result.returncode}")
+            if check_probe:
+                if result.stdout.partition(b"\n")[0] != b'{"dnsDenied":true,"tcpDenied":true}':
+                    raise ValueError(f"{label} did not confirm network isolation")
+                print(f"{label} DNS denied, TCP denied")
+                return
             return result.stdout.decode("ascii").split()
 
         inputs = volume()
@@ -57,7 +62,7 @@ def trial(image, recipe):
             . /etc/os-release
             echo "$VERSION_ID"
             node -p process.versions.modules
-            recipe collect inputs
+            recipe collect inputs >/dev/null
             sha256sum inputs/source/store.json inputs/reference/reference.json | cut -d' ' -f1
         """, f"src={inputs},dst=/home/ubuntu", network="bridge")
         if not all(re.fullmatch("[a-f0-9]{64}", digest) for digest in (store, reference)):
@@ -71,13 +76,13 @@ def trial(image, recipe):
         for index, output in enumerate(builds, 1):
             run(f"Source build {index}", f"recipe source /inputs out --store-digest {store}",
                 f"src={inputs},volume-subpath=inputs/source,dst=/inputs,readonly",
-                f"src={output},dst=/home/ubuntu")
+                f"src={output},dst=/home/ubuntu", check_probe=True)
 
         npm = f"src={inputs},volume-subpath=inputs/reference,dst=/npm,readonly"
-        run("Reference build", f"recipe reference /npm out --reference-digest {reference}", npm)
+        run("Reference build", f"recipe reference /npm out --reference-digest {reference}", npm, check_probe=True)
         digest, = run("Compare", f"""
             cmp /one/{ARCHIVE} /two/{ARCHIVE}
-            recipe compare /npm /one/{ARCHIVE} report
+            recipe compare /npm /one/{ARCHIVE} report >/dev/null
             sha256sum /one/{ARCHIVE} | cut -d' ' -f1
         """, npm, f"src={builds[0]},volume-subpath=out,dst=/one,readonly",
              f"src={builds[1]},volume-subpath=out,dst=/two,readonly")
