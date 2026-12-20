@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from collections import defaultdict
 from contextlib import contextmanager
@@ -14,6 +16,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
 
+MAX_INVENTORY = 16 * 1024 * 1024
+MAX_SIGNATURE = 16 * 1024
 COMPONENTS = {"pstack-gatekeeper", "pstack-workshop"}
 BOOTSTRAP = ("BOOTSTRAP.md", "tools/restore")
 PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
@@ -113,9 +117,12 @@ def open_regular(root, name):
         os.close(directory)
 
 
-def read_bytes(root, name):
+def read_metadata(root, name, limit):
     with open_regular(root, name) as source:
-        return source.read()
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{name} exceeds {limit} bytes")
+    return data
 
 
 def check_bytes(source, entry, destination=None):
@@ -140,9 +147,23 @@ def stage_output(output):
         staging = Path(temporary) / "output"
         staging.mkdir(mode=0o700)
         yield staging
-        if output.exists() or output.is_symlink():
-            raise ValueError(f"output already exists: {output}")
-        staging.rename(output)
+        rename_exclusive(staging, output)
+
+
+def rename_exclusive(staging, output):
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, target = os.fsencode(staging), os.fsencode(output)
+    if sys.platform == "darwin":
+        RENAME_EXCL = 4
+        result = libc.renamex_np(source, target, RENAME_EXCL)
+    elif sys.platform == "linux" and hasattr(libc, "renameat2"):
+        AT_FDCWD, RENAME_NOREPLACE = -100, 1
+        result = libc.renameat2(AT_FDCWD, source, AT_FDCWD, target, RENAME_NOREPLACE)
+    else:
+        raise OSError("exclusive directory rename unavailable")
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), output)
 
 
 def collect(args):
@@ -151,9 +172,11 @@ def collect(args):
     checkout = Path(__file__).resolve().parent.parent
     sources = {entry.name: args.input_dir for entry in entries}
     for name in BOOTSTRAP:
-        data = read_bytes(checkout, name)
-        entries.append(Entry(name, len(data), hashlib.sha256(data).hexdigest(),
-                             f"mdsmithaustin/pstack-builds:{name}", "NOASSERTION", components))
+        with open_regular(checkout, name) as source:
+            data = source.read()
+        digest = hashlib.sha256(data).hexdigest()
+        origin = f"mdsmithaustin/pstack-builds:{name}@sha256:{digest}"
+        entries.append(Entry(name, len(data), digest, origin, "NOASSERTION", components))
         sources[name] = checkout
     validate_names(entries)
     entries.sort(key=lambda entry: entry.name)
@@ -172,7 +195,10 @@ def collect(args):
         guide = next(entry for entry in entries if entry.name == "BOOTSTRAP.md")
         shutil.copyfile(objects / guide.sha256, staging / guide.name)
         inventory = {"schema": 1, "files": [asdict(entry) for entry in entries]}
-        (staging / "inventory.json").write_text(json.dumps(inventory, indent=2, sort_keys=True) + "\n")
+        encoded = (json.dumps(inventory, indent=2, sort_keys=True) + "\n").encode()
+        if len(encoded) > MAX_INVENTORY:
+            raise ValueError(f"inventory.json exceeds {MAX_INVENTORY} bytes")
+        (staging / "inventory.json").write_bytes(encoded)
     print(f"Collected unsigned candidate: {args.output}")
 
 
@@ -183,8 +209,8 @@ def authenticated_inventory(media, public_key):
             or public_key.parent.resolve(strict=True).is_relative_to(media_path)
             or key_path.is_relative_to(media_path)):
         raise ValueError("verification key must be held outside recovery media")
-    data = read_bytes(media, "inventory.json")
-    signature = read_bytes(media, "inventory.sig")
+    data = read_metadata(media, "inventory.json", MAX_INVENTORY)
+    signature = read_metadata(media, "inventory.sig", MAX_SIGNATURE)
     with tempfile.TemporaryDirectory() as temporary:
         signature_file = Path(temporary) / "inventory.sig"
         signature_file.write_bytes(signature)

@@ -1,6 +1,8 @@
 # Recover a local PStack candidate
 
-Use this procedure for PStack Gatekeeper and PStack Workshop trial media. Keep a trusted copy of this guide, `tools/restore`, and the maintainer's public verification key independently of the media. The verifier requires Python 3.10 or later and the OpenSSL command line on a trusted Linux or macOS host.
+Use this procedure for PStack Gatekeeper and PStack Workshop trial media. Use synthetic files and temporary test keys for local rehearsals. Only the maintainer can approve a production restore. Get that approval before you restore production data.
+
+Keep a trusted copy of this guide, `tools/restore`, and the maintainer's public verification key independently of the media. The verifier requires Python 3.10 or later and the OpenSSL command line on a trusted Linux or macOS host.
 
 ## Collect approved inputs
 
@@ -10,22 +12,26 @@ Prepare a JSON allowlist with `schema` set to `1` and a nonempty `files` array. 
 
 | Field | Value |
 | --- | --- |
-| `name` | Relative file name within the staging directory. Use letters, digits, dots, underscores, and hyphens in path segments. Start each segment with a letter or digit. |
+| `name` | Relative file name within the staging directory. Separate segments with a single forward slash. Start each with an ASCII letter or digit. Use only ASCII letters, digits, dots, underscores, and hyphens. Never end a segment with a dot. |
 | `size` | Reviewed byte count as an integer. |
 | `sha256` | Reviewed SHA-256 as 64 lowercase hexadecimal digits. |
 | `origin` | Source revision or exact pinned input reference. |
 | `license` | License identifier or recorded license terms. |
 | `components` | Array containing `pstack-gatekeeper`, `pstack-workshop`, or both. |
 
+Reserve `tools/restore` and `BOOTSTRAP.md` for the collector. Use unique file names and spell each path segment consistently, including case. For example, `Gate/a` and `gate/b` conflict. A file cannot also be a directory, so `gate` conflicts with `gate/a`. These rules also apply to the reserved names.
+
 Review every allowlisted file before collection. Keep credentials, signing keys, user caches, sessions, and gate databases outside the input directory. Preserve source file modes and links inside the source archives. The collector accepts regular files and rejects symbolic links, missing files, and digest mismatches. It adds the matching verifier and guide to the inventory.
 
-Set `input_dir`, `allowlist`, and `candidate` to the staged directory, approved JSON file, and a new output directory. The output parent must already exist.
+The collector identifies each bootstrap file by its path and content digest in `mdsmithaustin/pstack-builds:<path>@sha256:<digest>`. Compare the digest with the SHA-256 of your trusted copy. The bootstrap license value `NOASSERTION` means license review is pending. It grants no redistribution rights. Keep the media private until the maintainer clears redistribution for every file.
+
+Set `input_dir`, `allowlist`, and `candidate` to the staged directory, approved JSON file, and a new output directory. The output parent must already exist. Collection and unpack require a filesystem that supports exclusive directory renames and a host with Linux `renameat2` or macOS `renamex_np`. Both commands refuse to replace an existing directory.
 
 ```sh
 python3 -I tools/restore collect --input-dir "$input_dir" --allowlist "$allowlist" --output "$candidate"
 ```
 
-The collector writes `inventory.json`, `BOOTSTRAP.md`, and `objects/sha256/<digest>`. Multiple names can refer to one object. A nonzero exit means collection failed. The output directory appears only after all files pass their checks.
+The collector writes `inventory.json`, `BOOTSTRAP.md`, and `objects/sha256/<digest>`. Multiple names can refer to one object. The inventory limit is 16 MiB. Verification accepts detached signatures up to 16 KiB. A nonzero exit means collection failed. The output directory appears only after all files pass their checks.
 
 ## Sign and copy the candidate
 

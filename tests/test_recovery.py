@@ -1,12 +1,14 @@
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -115,6 +117,10 @@ class RecoveryTests(unittest.TestCase):
             self.assertEqual(records[record["name"]], record)
         self.assertEqual(set(records), {record["name"] for record in self.entries} |
                          {"tools/restore", "BOOTSTRAP.md"})
+        for name in ("tools/restore", "BOOTSTRAP.md"):
+            digest = hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+            self.assertEqual(records[name]["origin"], f"mdsmithaustin/pstack-builds:{name}@sha256:{digest}")
+            self.assertEqual(records[name]["license"], "NOASSERTION")
         self.assertEqual(len(list((self.media / "objects/sha256").iterdir())), 4)
         self.assertEqual(self.object_path(self.entries[0]).read_bytes(), SHARED)
         self.assertFalse((self.media / "inventory.sig").exists())
@@ -267,6 +273,36 @@ class RecoveryTests(unittest.TestCase):
         self.verify(success=False)
         self.unpack(success=False)
         self.assertFalse((self.root / "escape").exists())
+
+    def test_oversized_metadata_is_rejected_before_authentication(self):
+        self.collect()
+        self.sign()
+        for name, limit in (("inventory.json", 16 * 1024 * 1024), ("inventory.sig", 16384)):
+            with self.subTest(name=name):
+                path = self.media / name
+                original = path.read_bytes()
+                with path.open("wb") as oversized:
+                    oversized.truncate(limit + 1)
+                result = self.unpack(success=False)
+                self.assertIn(f"{name} exceeds", result.stderr)
+                path.write_bytes(original)
+
+    def test_concurrent_empty_output_is_preserved(self):
+        stage_output = runpy.run_path(str(TOOL))["stage_output"]
+        exists = Path.exists
+
+        def stale_lookup(path):
+            return False if path == self.restored else exists(path)
+
+        created = None
+        with patch.object(Path, "exists", stale_lookup), self.assertRaises(FileExistsError):
+            with stage_output(self.restored) as staging:
+                (staging / "file").write_bytes(SHARED)
+                self.restored.mkdir()
+                created = self.restored.stat()
+        assert created is not None
+        self.assertTrue(os.path.samestat(created, self.restored.stat()))
+        self.assertEqual(list(self.restored.iterdir()), [])
 
     def test_existing_output_is_preserved(self):
         self.collect()
