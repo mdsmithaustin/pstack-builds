@@ -4,6 +4,24 @@ Use a trusted PStack Builds checkout with Python 3.10 or later, OpenSSL, and loc
 Use the same Docker image store type as the collector and enable Linux AMD64 containers.
 Keep the trial private. Production signing and restore approval stay with the maintainer.
 
+## Prepare the archives online
+
+Use the [PStack PR 701 recipe](https://github.com/mdsmithaustin/pstack/blob/884b44ae4e5d640855115e695a2c9018df8f17b4/tools/integrations/gate.md).
+Run these commands from that PStack revision with Python 3.12 or later, Go 1.25.0, Git, curl, and tar.
+Stop on any nonzero exit or missing archive.
+
+```sh
+work=$(mktemp -d)
+python3 -IB tools/integrations/gate.py collect --output "$work/inputs"
+cp "$work/inputs/no-mistakes.tar.gz" "$work/no-mistakes.tar.gz"
+tar -czf "$work/modules.tar.gz" -C "$work/inputs/proxy" .
+```
+
+Use both archives at the root of `$work` in the [signed trial directory](BOOTSTRAP.md).
+Keep the collection and its inventory private.
+
+## Run offline from PStack Builds
+
 1. Set `media` to the [signed trial directory](BOOTSTRAP.md).
    Set `public_key` to the independently stored public test key.
    The inventory must include these inputs.
@@ -36,3 +54,12 @@ Both attempts must fail the recipe's inventory check.
 
 Docker retains the loaded image. The command leaves no gate registration.
 The report covers the legacy engine only. Release qualification and off-site certification remain pending.
+
+## Run the signed media test
+
+Use the same paths in the trusted PStack Builds checkout.
+Require a nonempty run with `OK`, exit zero, and no skips.
+
+```sh
+PSTACK_GATE_MEDIA="$media" PSTACK_GATE_KEY="$public_key" python3 -B -m unittest discover -s tests -p test_gate_rehearsal.py -v
+```

@@ -66,19 +66,21 @@ def compare(image, inputs):
 def rehearse(media, key, work):
     restore = runpy.run_path(str(TOOLS / "restore"))
     entries = restore["authenticated_inventory"](media, key)
-    restore["verify_objects"](media, entries, work)
-    selection = json.loads((work / "selection.json").read_bytes())
+    restored = work / "restored"
+    restored.mkdir()
+    restore["verify_objects"](media, entries, restored)
+    selection = json.loads((restored / "selection.json").read_bytes())
     if selection["repositories"]["pstack"]["commit"] != PSTACK or selection["pull_request"]["number"] != 701:
         raise ValueError("Expected the PStack PR 701 merge")
     inputs = work / "inputs"
     inputs.mkdir()
     inputs.chmod(0o755)
     for name in ("pstack.bundle", GO, "modules.tar.gz", "no-mistakes.tar.gz"):
-        (work / name).rename(inputs / name)
+        (restored / name).rename(inputs / name)
         (inputs / name).chmod(0o444)
     if hashlib.sha256((inputs / GO).read_bytes()).hexdigest() != GO_SHA256:
         raise ValueError("Unexpected Go archive digest")
-    environment = runpy.run_path(str(TOOLS / "environment"))["exercise"](work / "linux")
+    environment = runpy.run_path(str(TOOLS / "environment"))["exercise"](restored / "linux")
     if not environment["dnsDenied"] or not environment["tcpDenied"]:
         raise ValueError("Missing isolation evidence")
     builds = compare(environment["image"], inputs)

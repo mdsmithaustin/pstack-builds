@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import test_recovery
+
 CLI = Path(__file__).resolve().parents[1] / "tools/gate-rehearsal"
 
 
@@ -29,6 +31,32 @@ class GateRehearsal(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(b"signature verification failed", result.stderr)
             self.assertFalse(Path(tmp, "docker.called").exists())
+
+    def test_retained_inputs_directory_does_not_hide_go_digest_check(self):
+        """At 3e8d76c a signed inputs/go.sha256 collided with the build directory."""
+        fixture = test_recovery.RecoveryTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.trusted_tool = test_recovery.TOOL
+        fixture.private_key = fixture.root / "test.pem"
+        fixture.public_key = fixture.root / "test.pub"
+        fixture.generate_key(fixture.private_key, fixture.public_key)
+        selection = {"pull_request": {"number": 701}, "repositories": {
+            "pstack": {"commit": "884b44ae4e5d640855115e695a2c9018df8f17b4"}}}
+        files = {"inputs/go.sha256": b"retained", "selection.json": json.dumps(selection).encode(),
+                 "go1.25.0.linux-amd64.tar.gz": b"wrong", "pstack.bundle": b"bundle",
+                 "modules.tar.gz": b"modules", "no-mistakes.tar.gz": b"archive"}
+        for name, data in files.items():
+            path = fixture.inputs / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(data)
+        fixture.write_allowlist([test_recovery.entry(name, data, test_recovery.GATE) for name, data in files.items()])
+        fixture.collect()
+        fixture.sign()
+        result = fixture.cli(CLI, fixture.media, fixture.public_key, success=False)
+        self.assertIn("Unexpected Go archive digest", result.stderr)
+        fixture.unpack()
+        self.assertEqual((fixture.restored / "inputs/go.sha256").read_bytes(), b"retained")
 
     def test_require_two_complete_matching_runs(self):
         """GB-5 "Compare two clean rebuilds." """
