@@ -1,0 +1,19 @@
+name: Verify
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -o pipefail
+          python3 -B -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/recovery-tests.log"
+          grep -Eq '^Ran [1-9][0-9]* tests? in ' "$RUNNER_TEMP/recovery-tests.log"

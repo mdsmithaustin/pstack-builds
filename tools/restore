@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from collections import defaultdict
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
+from pathlib import Path, PurePosixPath
+
+
+MAX_INVENTORY = 16 * 1024 * 1024
+MAX_SIGNATURE = 16 * 1024
+COMPONENTS = {"pstack-gatekeeper", "pstack-workshop"}
+BOOTSTRAP = ("BOOTSTRAP.md", "tools/restore")
+PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
+SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+
+
+@dataclass(frozen=True)
+class Entry:
+    name: str
+    size: int
+    sha256: str
+    origin: str
+    license: str
+    components: tuple[str, ...]
+
+
+def unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def read_inventory(data):
+    raw = json.loads(data, object_pairs_hook=unique_keys)
+    if not isinstance(raw, dict) or set(raw) != {"schema", "files"}:
+        raise ValueError("inventory must contain schema and files")
+    if type(raw["schema"]) is not int or raw["schema"] != 1:
+        raise ValueError("unsupported inventory schema")
+    if not isinstance(raw["files"], list) or not raw["files"]:
+        raise ValueError("inventory must contain at least one file")
+
+    entries = []
+    for item in raw["files"]:
+        if not isinstance(item, dict) or set(item) != set(Entry.__dataclass_fields__):
+            raise ValueError("invalid inventory file fields")
+        name = item["name"]
+        if not isinstance(name, str) or not all(PART.fullmatch(p) for p in name.split("/")):
+            raise ValueError("invalid portable file name")
+        if any(p.endswith(".") for p in name.split("/")):
+            raise ValueError(f"file name ends in a dot: {name}")
+        if type(item["size"]) is not int or item["size"] < 0:
+            raise ValueError(f"invalid size: {name}")
+        if not isinstance(item["sha256"], str) or not SHA256.fullmatch(item["sha256"]):
+            raise ValueError(f"invalid SHA-256: {name}")
+        for field in ("origin", "license"):
+            if not isinstance(item[field], str) or not item[field].strip():
+                raise ValueError(f"missing {field}: {name}")
+        components = item["components"]
+        if (not isinstance(components, list) or not components
+                or any(not isinstance(c, str) or c not in COMPONENTS for c in components)
+                or len(set(components)) != len(components)):
+            raise ValueError(f"invalid component references: {name}")
+        entries.append(Entry(name, item["size"], item["sha256"], item["origin"],
+                             item["license"], tuple(sorted(components))))
+    validate_names(entries)
+    return sorted(entries, key=lambda entry: entry.name)
+
+
+def validate_names(entries):
+    names = set()
+    spellings = {}
+    sizes = {}
+    for entry in entries:
+        name = entry.name.casefold()
+        if name in names:
+            raise ValueError(f"duplicate file name: {entry.name}")
+        names.add(name)
+        for part in (PurePosixPath(entry.name), *PurePosixPath(entry.name).parents):
+            spelling = str(part)
+            if spellings.setdefault(spelling.casefold(), spelling) != spelling:
+                raise ValueError(f"file names differ only in case: {entry.name}")
+        if sizes.setdefault(entry.sha256, entry.size) != entry.size:
+            raise ValueError(f"conflicting object sizes: {entry.name}")
+    for name in names:
+        if any(str(parent) in names for parent in PurePosixPath(name).parents):
+            raise ValueError(f"file name is also a directory: {name}")
+
+
+@contextmanager
+def open_regular(root, name):
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        parts = name.split("/")
+        for part in parts[:-1]:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as source:
+            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                raise ValueError(f"expected regular file: {name}")
+            yield source
+    finally:
+        os.close(directory)
+
+
+def read_metadata(root, name, limit):
+    with open_regular(root, name) as source:
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{name} exceeds {limit} bytes")
+    return data
+
+
+def check_bytes(source, entry, destination=None):
+    digest = hashlib.sha256()
+    size = 0
+    while chunk := source.read(1024 * 1024):
+        size += len(chunk)
+        if size > entry.size:
+            raise ValueError(f"size mismatch: {entry.name}")
+        digest.update(chunk)
+        if destination is not None:
+            destination.write(chunk)
+    if size != entry.size or digest.hexdigest() != entry.sha256:
+        raise ValueError(f"object mismatch: {entry.name}")
+
+
+@contextmanager
+def stage_output(output):
+    if output.exists() or output.is_symlink():
+        raise ValueError(f"output already exists: {output}")
+    with tempfile.TemporaryDirectory(prefix=".pstack-recovery-", dir=output.parent) as temporary:
+        staging = Path(temporary) / "output"
+        staging.mkdir(mode=0o700)
+        yield staging
+        rename_exclusive(staging, output)
+
+
+def rename_exclusive(staging, output):
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, target = os.fsencode(staging), os.fsencode(output)
+    if sys.platform == "darwin":
+        RENAME_EXCL = 4
+        result = libc.renamex_np(source, target, RENAME_EXCL)
+    elif sys.platform == "linux" and hasattr(libc, "renameat2"):
+        AT_FDCWD, RENAME_NOREPLACE = -100, 1
+        result = libc.renameat2(AT_FDCWD, source, AT_FDCWD, target, RENAME_NOREPLACE)
+    else:
+        raise OSError("exclusive directory rename unavailable")
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), output)
+
+
+def collect(args):
+    entries = read_inventory(args.allowlist.read_bytes())
+    components = tuple(sorted({component for entry in entries for component in entry.components}))
+    checkout = Path(__file__).resolve().parent.parent
+    sources = {entry.name: args.input_dir for entry in entries}
+    for name in BOOTSTRAP:
+        with open_regular(checkout, name) as source:
+            data = source.read()
+        digest = hashlib.sha256(data).hexdigest()
+        origin = f"mdsmithaustin/pstack-builds:{name}@sha256:{digest}"
+        entries.append(Entry(name, len(data), digest, origin, "NOASSERTION", components))
+        sources[name] = checkout
+    validate_names(entries)
+    entries.sort(key=lambda entry: entry.name)
+
+    with stage_output(args.output) as staging:
+        objects = staging / "objects/sha256"
+        objects.mkdir(parents=True)
+        for entry in entries:
+            obj = objects / entry.sha256
+            with open_regular(sources[entry.name], entry.name) as source:
+                if obj.exists():
+                    check_bytes(source, entry)
+                else:
+                    with obj.open("xb") as destination:
+                        check_bytes(source, entry, destination)
+        guide = next(entry for entry in entries if entry.name == "BOOTSTRAP.md")
+        shutil.copyfile(objects / guide.sha256, staging / guide.name)
+        inventory = {"schema": 1, "files": [asdict(entry) for entry in entries]}
+        encoded = (json.dumps(inventory, indent=2, sort_keys=True) + "\n").encode()
+        if len(encoded) > MAX_INVENTORY:
+            raise ValueError(f"inventory.json exceeds {MAX_INVENTORY} bytes")
+        (staging / "inventory.json").write_bytes(encoded)
+    print(f"Collected unsigned candidate: {args.output}")
+
+
+def authenticated_inventory(media, public_key):
+    media_path = media.resolve(strict=True)
+    key_path = public_key.resolve(strict=True)
+    if (Path(os.path.abspath(public_key)).is_relative_to(Path(os.path.abspath(media)))
+            or public_key.parent.resolve(strict=True).is_relative_to(media_path)
+            or key_path.is_relative_to(media_path)):
+        raise ValueError("verification key must be held outside recovery media")
+    data = read_metadata(media, "inventory.json", MAX_INVENTORY)
+    signature = read_metadata(media, "inventory.sig", MAX_SIGNATURE)
+    with tempfile.TemporaryDirectory() as temporary:
+        signature_file = Path(temporary) / "inventory.sig"
+        signature_file.write_bytes(signature)
+        result = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-verify", str(key_path), "-signature", str(signature_file)],
+            input=data, capture_output=True,
+        )
+    if result.returncode:
+        raise ValueError("inventory signature verification failed")
+
+    entries = read_inventory(data)
+    by_name = {entry.name: entry for entry in entries}
+    if not all(name in by_name for name in BOOTSTRAP):
+        raise ValueError("inventory is missing bootstrap files")
+    verifier = by_name["tools/restore"]
+    with Path(__file__).open("rb") as trusted:
+        check_bytes(trusted, verifier)
+    with open_regular(media, "BOOTSTRAP.md") as guide:
+        check_bytes(guide, by_name["BOOTSTRAP.md"])
+    return entries
+
+
+def verify_objects(media, entries, staging=None):
+    groups = defaultdict(list)
+    for entry in entries:
+        groups[entry.sha256].append(entry)
+    for digest, group in groups.items():
+        first = group[0]
+        with open_regular(media, f"objects/sha256/{digest}") as source:
+            if staging is None:
+                check_bytes(source, first)
+                continue
+            target = staging / first.name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as destination:
+                check_bytes(source, first, destination)
+        for entry in group[1:]:
+            other = staging / entry.name
+            other.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(target, other)
+
+
+def verify(args):
+    entries = authenticated_inventory(args.media, args.public_key)
+    verify_objects(args.media, entries)
+    print(f"Verified {len(entries)} files in {args.media}")
+
+
+def unpack(args):
+    entries = authenticated_inventory(args.media, args.public_key)
+    with stage_output(args.output) as staging:
+        verify_objects(args.media, entries, staging)
+    print(f"Restored {len(entries)} files to {args.output}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Collect and restore PStack recovery media offline.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    collector = commands.add_parser("collect", help="collect approved files into an unsigned candidate")
+    collector.add_argument("--allowlist", type=Path, required=True)
+    collector.add_argument("--input-dir", type=Path, required=True)
+    collector.add_argument("--output", type=Path, required=True)
+    collector.set_defaults(run=collect)
+    for command, handler in (("verify", verify), ("unpack", unpack)):
+        action = commands.add_parser(command)
+        action.add_argument("--media", type=Path, required=True)
+        action.add_argument("--public-key", type=Path, required=True)
+        if command == "unpack":
+            action.add_argument("--output", type=Path, required=True)
+        action.set_defaults(run=handler)
+    args = parser.parse_args()
+    try:
+        args.run(args)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"Recovery error: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
