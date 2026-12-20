@@ -1,0 +1,92 @@
+import base64
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+CLI = Path(__file__).resolve().parents[1] / "tools/workshop-rehearsal"
+PILOT = "bbf3c3ee77da00aaef2c2869a5afd2dfb712bcbac85c5c6f242f01faa9697c91"
+
+
+class WorkshopRehearsal(unittest.TestCase):
+    def test_bad_signature(self):
+        """WD-1 "Verify the signed inventory using the independently retained public key." """
+        with tempfile.TemporaryDirectory() as tmp:
+            media = Path(tmp) / "media"
+            media.mkdir()
+            (media / "inventory.json").write_text("{}")
+            (media / "inventory.sig").write_bytes(b"bad")
+            key = Path(tmp) / "trial.pub"
+            key.write_text("wrong key")
+            result = subprocess.run([sys.executable, "-I", CLI, media, key], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"signature verification failed", result.stderr)
+
+    def test_runtime_only(self):
+        """WD-4 "Repeat from scratch with the published Lavish tarball and prior editor output physically absent." """
+        stage = runpy.run_path(str(CLI))["stage_runtime"]
+        packages = {"": {}}
+        files = {"reference/project/workshop/editor/dist/cli.mjs": b"old"}
+        for name in ("lavish-axi", "dependency"):
+            data = name.encode()
+            digest = hashlib.sha512(data).digest()
+            packages["node_modules/" + name] = {"integrity": "sha512-" + base64.b64encode(digest).decode()}
+            files["reference/" + digest.hex() + ".tgz"] = data
+        lock = json.dumps({"packages": packages}).encode()
+        files["reference/project/workshop/package-lock.json"] = lock
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = Path(tmp) / "reference.tar"
+            runtime = Path(tmp) / "runtime"
+            with tarfile.open(reference, "w") as archive:
+                for name, data in files.items():
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    archive.addfile(info, io.BytesIO(data))
+            with patch.dict(stage.__globals__, LOCK=hashlib.sha256(lock).hexdigest()):
+                stage(reference, runtime)
+            self.assertEqual([p.read_bytes() for p in runtime.iterdir()], [b"dependency"])
+
+    def test_incomplete_or_different_second_build(self):
+        compare = runpy.run_path(str(CLI))["compare"]
+        good = ['{"dnsDenied":true,"tcpDenied":true}', PILOT, "123",
+                "Packed Workshop listener, brief and Figma routes passed.",
+                "missing dependency rejected", "changed digest rejected"]
+        for index, wrong in enumerate(["{}", "0" * 64, "124", "", "failed", ""]):
+            second = good.copy()
+            second[index] = wrong
+            with self.subTest(index=index), patch.object(subprocess, "check_output",
+                                                        side_effect=["\n".join(good), "\n".join(second)]):
+                with self.assertRaises(ValueError):
+                    compare("image", Path("/inputs"))
+
+    @unittest.skipUnless(os.getenv("PSTACK_WORKSHOP_MEDIA"), "requires signed local media and Docker")
+    def test_signed_rehearsal(self):
+        """WD-2 "Load the environment from local media."
+        WD-3 "Deny external traffic and DNS while allowing loopback and Unix sockets."
+        WD-5 "Prove tests exercised that build."
+        WD-6 "Compare two clean rebuilds."
+        WD-7 "Run a negative test with a required input removed and another with a changed digest."
+        """
+        report = json.loads(subprocess.check_output([sys.executable, "-I", CLI, os.environ["PSTACK_WORKSHOP_MEDIA"],
+                                                     os.environ["PSTACK_WORKSHOP_KEY"]]))
+        self.assertEqual(report["pstack"], "5e6451bca2f03aeb6fa909f2fc6becb7b5ad3798")
+        env = report["environment"]
+        self.assertEqual(env["platform"], "linux/amd64")
+        self.assertEqual(env["network"], "none")
+        self.assertTrue(env["dnsDenied"] and env["tcpDenied"])
+        self.assertRegex(env["image"], r"^sha256:[a-f0-9]{64}$")
+        first, second = report["builds"]
+        self.assertEqual(first, second)
+        self.assertEqual(first["sha256"], PILOT)
+        self.assertGreater(first["bytes"], 0)
+        self.assertEqual(first["isolation"], {"dnsDenied": True, "tcpDenied": True})
+        self.assertEqual(first["trial"], "Packed Workshop listener, brief and Figma routes passed.")
+        self.assertEqual(first["controls"], ["missing dependency rejected", "changed digest rejected"])

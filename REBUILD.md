@@ -56,4 +56,4 @@ Only the published CLI embeds analytics defaults. Any unexplained difference fai
 
 The driver discards the trial volumes on normal exit. Docker can retain the environment image and build cache.
 The job uploads no artifacts and publishes no release. Production signing and restore approval stay with the maintainer.
-The patched Workshop build and off-site certification remain pending.
+Run the [patched Workshop rehearsal](WORKSHOP.md) separately. Off-site certification remains pending.

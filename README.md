@@ -11,6 +11,8 @@ Release tooling for PStack Gatekeeper and PStack Workshop.
 
 [Rebuild the Workshop editor](REBUILD.md) twice offline and compare the archives with npm.
 
+[Rehearse the patched Workshop build and server](WORKSHOP.md) with signed Linux trial media.
+
 See [Recover a local PStack candidate](BOOTSTRAP.md) for collection, signing, and authenticated offline restore.
 
 Run the recovery tests with Python 3.10 or later, Git, and OpenSSL installed.
