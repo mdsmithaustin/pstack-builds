@@ -74,7 +74,11 @@ def exercise(work, inputs, checkout):
     require(run(binaries / "skills", "--version") == "1.11.0", "unexpected skills version")
     env["PATH"] = str(binaries) + os.pathsep + env["PATH"]
     probe = checkout.resolve() / "tools/probe-subagent-install.py"
-    report = json.loads(run(sys.executable, "-IB", probe))
+    result = subprocess.run([sys.executable, "-IB", probe], env=env, cwd=work, stdout=subprocess.PIPE)
+    report = json.loads(result.stdout)
+    if result.returncode:
+        errors = [f"{case['mode']}: {case['error']}" for case in report["cases"] if "error" in case]
+        raise ValueError("probe failed\n" + "\n".join(errors))
     require(report["installer"] == "skills@1.11.0", "unexpected probe installer")
     cases = report["cases"]
     require(sorted(case["mode"] for case in cases) == ["copy", "symlink"], "missing install mode")

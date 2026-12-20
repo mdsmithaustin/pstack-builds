@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 
 def trial(inputs, checkout):
@@ -13,6 +14,16 @@ def trial(inputs, checkout):
     if (not count or report["installer"] != "skills@1.11.0"
             or sorted(report["cases"], key=lambda item: item["mode"]) != expected):
         raise AssertionError(report)
+    with tempfile.TemporaryDirectory() as tmp:
+        probe = Path(tmp) / "tools/probe-subagent-install.py"
+        probe.parent.mkdir()
+        probe.write_text("""print('{"cases":[{"mode":"copy","error":"integration differs"}]}')
+raise SystemExit(1)
+""")
+        failure = subprocess.run([sys.executable, "-I", tool, "exercise", inputs, tmp],
+                                 text=True, capture_output=True)
+        if failure.returncode != 1 or "copy: integration differs" not in failure.stderr:
+            raise AssertionError(failure.stderr)
     print(json.dumps(report))
 
 

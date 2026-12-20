@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -27,6 +28,7 @@ class InstallerTest(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertIn(archive.name, result.stderr)
+                    self.assertIn("integrity mismatch" if content else "No such file", result.stderr)
 
     def test_graph(self):
         """IN-3 "Include the installer, its dependency graph, test fixtures, licenses, operating system libraries, compilers, verification tools and dependency files." """
@@ -35,3 +37,6 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(set(packages), {"", "node_modules/skills", "node_modules/tar",
                                          "node_modules/nostics", "node_modules/yaml"})
         self.assertEqual(set(packages["node_modules/skills"]["dependencies"]), {"tar", "nostics", "yaml"})
+        lock = (ROOT / "installer/package-lock.json").read_bytes()
+        self.assertEqual(hashlib.sha256(lock).hexdigest(),
+                         "3c60566bc7a4ec3f9668a1e3b55fe65169473701b8df51580f415927d9feec38")

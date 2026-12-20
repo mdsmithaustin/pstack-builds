@@ -6,6 +6,7 @@ This local trial leaves production signing and restore approval with the maintai
 ## Collect online
 
 From the Builds root, use Python 3.10 or later with HTTPS access to registry.npmjs.org.
+Use a filesystem that supports exclusive directory renames with Linux `renameat2` or macOS `renamex_np`.
 Choose a new directory outside Git in private storage. The example uses a temporary parent.
 
 ```sh
