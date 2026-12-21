@@ -1,23 +1,26 @@
 import argparse
 import hashlib
+import io
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import runpy
 import subprocess
+import tarfile
 import tempfile
 
 TOOLS = Path(__file__).resolve().parent
 PSTACK = "884b44ae4e5d640855115e695a2c9018df8f17b4"
 GO = "go1.25.0.linux-amd64.tar.gz"
 GO_SHA256 = "2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613"
+MODULE_MANIFEST = "9cf702e0ae5a10db640e3d05c425ccb1b918954b7f7bb0f548780749d7cd7d98"
 BUILD = r"""
+mkdir toolchain proxy pstack-nm-trial
+tar -xzf "/inputs/$2" -C toolchain
+tar -xf /inputs/modules.tar -C proxy
 git clone -q -b selected /inputs/pstack.bundle pstack
 test "$(git -C pstack rev-parse HEAD)" = "$1"
-tar -xzf "/inputs/$2"
-mkdir proxy pstack-nm-trial
-tar -xzf /inputs/modules.tar.gz -C proxy
-export PATH="$PWD/go/bin:$PATH"
+export PATH="$PWD/toolchain/go/bin:$PATH"
 gate() { python3 -IB pstack/tools/integrations/gate.py "$@"; }
 gate collect --archive /inputs/no-mistakes.tar.gz --proxy proxy --output inputs >&2
 gate build --inputs inputs --output out >&2
@@ -40,6 +43,31 @@ for control in missing changed; do
     echo "$control rejected"
 done
 """
+
+
+def stage_modules(source, output):
+    files = {}
+    directories = set()
+    with tarfile.open(source, "r:gz") as archive, tarfile.open(output, "x:") as staged:
+        for member in archive:
+            name = member.name.removeprefix("./")
+            if name in files or name in directories:
+                raise ValueError(f"Duplicate module member: {name}")
+            if member.isdir():
+                directories.add(name)
+                continue
+            if not member.isfile():
+                raise ValueError(f"Expected regular module file: {name}")
+            data = archive.extractfile(member).read()
+            files[name] = hashlib.sha256(data).hexdigest()
+            clean = tarfile.TarInfo(name)
+            clean.size = len(data)
+            staged.addfile(clean, io.BytesIO(data))
+    manifest = json.dumps(files, sort_keys=True).encode()
+    parents = {str(parent) for name in files for parent in PurePosixPath(name).parents}
+    if hashlib.sha256(manifest).hexdigest() != MODULE_MANIFEST or not directories <= parents:
+        raise ValueError("Unexpected module proxy inventory")
+    output.chmod(0o444)
 
 
 def compare(image, inputs):
@@ -75,11 +103,12 @@ def rehearse(media, key, work):
     inputs = work / "inputs"
     inputs.mkdir()
     inputs.chmod(0o755)
-    for name in ("pstack.bundle", GO, "modules.tar.gz", "no-mistakes.tar.gz"):
+    for name in ("pstack.bundle", GO, "no-mistakes.tar.gz"):
         (restored / name).rename(inputs / name)
         (inputs / name).chmod(0o444)
     if hashlib.sha256((inputs / GO).read_bytes()).hexdigest() != GO_SHA256:
         raise ValueError("Unexpected Go archive digest")
+    stage_modules(restored / "modules.tar.gz", inputs / "modules.tar")
     environment = runpy.run_path(str(TOOLS / "environment"))["exercise"](restored / "linux")
     if not environment["dnsDenied"] or not environment["tcpDenied"]:
         raise ValueError("Missing isolation evidence")
@@ -95,5 +124,5 @@ if __name__ == "__main__":
     try:
         with tempfile.TemporaryDirectory() as scratch:
             print(json.dumps(rehearse(args.media, args.public_key, Path(scratch).resolve())))
-    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Gatekeeper rehearsal failed: {error}\n")
