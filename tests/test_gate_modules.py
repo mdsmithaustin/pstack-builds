@@ -26,28 +26,30 @@ class GateModules(unittest.TestCase):
                 directory.type = tarfile.DIRTYPE
                 archive.addfile(directory)
             member = tarfile.TarInfo("./" + MODULE)
-            member.size = 6
-            archive.addfile(member, io.BytesIO(b"v1.0.0"))
+            member.size = len(self.data)
+            archive.addfile(member, io.BytesIO(self.data))
             if self.extra:
                 archive.addfile(self.extra)
 
     def test_proxy_contents(self):
         """At 15ccd2ec the rehearsal passed the entire module archive to Docker."""
         rehearse = runpy.run_path(str(CLI))["rehearse"]
-        manifest = {MODULE: hashlib.sha256(b"v1.0.0").hexdigest()}
+        original = b"v1.0.0"
+        manifest = {MODULE: hashlib.sha256(original).hexdigest()}
         pins = dict(GO_SHA256=hashlib.sha256(b"go").hexdigest(),
                     MODULE_MANIFEST=hashlib.sha256(json.dumps(manifest).encode()).hexdigest())
         link = tarfile.TarInfo("link")
         link.type = tarfile.SYMTYPE
         link.linkname = MODULE
-        for extra in (None, tarfile.TarInfo("extra"), tarfile.TarInfo(MODULE), link):
-            self.extra = extra
+        cases = [(original, None), (b"v2.0.0", None), (original, tarfile.TarInfo("extra")),
+                 (original, tarfile.TarInfo(MODULE)), (original, link)]
+        for self.data, self.extra in cases:
             exercise = Mock(return_value={"image": "trial", "dnsDenied": True, "tcpDenied": True})
             restore = dict(authenticated_inventory=Mock(), verify_objects=self.restore)
-            with (self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp,
+            with (self.subTest(data=self.data, extra=self.extra), tempfile.TemporaryDirectory() as tmp,
                   patch.object(runpy, "run_path", side_effect=[restore, dict(exercise=exercise)]),
                   patch.dict(rehearse.__globals__, pins, compare=Mock(return_value=[]))):
-                if extra:
+                if self.extra or self.data != original:
                     with self.assertRaisesRegex(ValueError, "module"):
                         rehearse(None, None, Path(tmp))
                     exercise.assert_not_called()
@@ -56,4 +58,4 @@ class GateModules(unittest.TestCase):
                     exercise.assert_called_once()
                     with tarfile.open(Path(tmp) / "inputs/modules.tar") as staged:
                         self.assertEqual(staged.getnames(), [MODULE])
-                        self.assertEqual(staged.extractfile(MODULE).read(), b"v1.0.0")
+                        self.assertEqual(staged.extractfile(MODULE).read(), original)
