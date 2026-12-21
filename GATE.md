@@ -31,6 +31,9 @@ Keep the collection and its inventory private.
    * Keep all four [Linux image files](ENVIRONMENT.md) under `linux/`.
    * Include `go1.25.0.linux-amd64.tar.gz`, the pinned `no-mistakes.tar.gz`, and `modules.tar.gz`.
      Store the Go file proxy contents at the root of the modules archive.
+     Include only the files from the pinned recipe and their parent directories.
+     If the rehearsal reports an unexpected module proxy inventory, compare the file names
+     and contents with a fresh collection from the pinned revision.
 
 2. Disable external networking. Run this command from the trusted checkout.
 
@@ -46,7 +49,9 @@ Keep the collection and its inventory private.
    Stop if evidence is missing or the command exits nonzero.
 
 The trusted verifier authenticates and unpacks the media before Docker loads the image.
+The rehearsal checks the proxy file names and digests against `MODULE_MANIFEST` before Docker starts.
 Each build uses a fresh container with read-only inputs and empty caches.
+It unpacks Go and the proxy into separate directories before cloning PStack.
 The pinned recipe runs `TestPstack` in eight packages.
 Go logs module downloads from the local file proxy.
 After each build, the driver removes a module and then substitutes different bytes in the disposable copy.
