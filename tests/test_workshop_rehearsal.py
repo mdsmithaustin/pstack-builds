@@ -151,3 +151,65 @@ class WorkshopSource(unittest.TestCase):
                         with tarfile.open(staged) as archive:
                             self.assertEqual(archive.getnames(), [name])
                             self.assertEqual(archive.extractfile(name).read(), b"source")
+
+
+class WorkshopBrowser(unittest.TestCase):
+    def test_rejects_older_pilot_and_missing_or_changed_tools(self):
+        from types import SimpleNamespace
+
+        driver = runpy.run_path(str(CLI))
+        tools = driver["BROWSER_TOOLS"]
+        stage = driver["stage_browser"]
+        with self.assertRaisesRegex(ValueError, "731"):
+            stage([], None, None, 703)
+        for tool in tools:
+            for replacement in (None, "0" * 64):
+                with self.subTest(tool=tool, replacement=replacement), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    inputs = root / "inputs"
+                    inputs.mkdir()
+                    entries = []
+                    for name, digest in tools.items():
+                        if name == tool and replacement is None:
+                            continue
+                        (root / name).touch()
+                        entries.append(SimpleNamespace(name=name, sha256=replacement if name == tool else digest))
+                    with self.assertRaisesRegex(ValueError, tool):
+                        stage(entries, root, inputs, 731)
+
+    def test_requires_models_replays_and_complete_browser_results(self):
+        compare = runpy.run_path(str(CLI))["compare"]
+        build = "\n".join(['{"dnsDenied":true,"tcpDenied":true}', RENAMED_DIGEST, "123",
+                           "Packed Workshop listener, brief and Figma routes passed.",
+                           "missing dependency rejected", "changed digest rejected"])
+        models = ["Round", "Workshop", "Scoped", "Exchange", "DirectSpec", "Readback", "Lifecycle"]
+        proof = [name + " 131 states generated, 50 distinct states found, 0 states left on queue." for name in models]
+        proof += ["Browser replay passed Pick"] * 9 + ["Scoped replay passed Reframe"] * 8
+        proof.append("Frame intake, discard, one review, no-op refresh and offline walkthrough passed.")
+        for count in (30, 24, 18):
+            proof.extend([f"ℹ pass {count}", "ℹ fail 0", "ℹ cancelled 0", "ℹ skipped 0", "ℹ todo 0"])
+        complete = "\n".join([build, *proof])
+        with patch.object(subprocess, "check_output", side_effect=[build, complete]) as docker:
+            builds, report = compare("image", Path("/inputs"), RENAMED, RENAMED_DIGEST, browser=True)
+        self.assertEqual(builds[0], builds[1])
+        self.assertEqual(report["nodeTests"], [30, 24, 18])
+        self.assertEqual(sum("npm test" in " ".join(call.args[0]) for call in docker.call_args_list), 1)
+        for missing in (models[1], "Browser replay passed", "Scoped replay passed", "offline walkthrough",
+                        "ℹ pass 18", "ℹ skipped 0", "ℹ fail 0", "changed digest rejected"):
+            with self.subTest(missing=missing), patch.object(subprocess, "check_output",
+                                                            side_effect=[build, complete.replace(missing, "")]):
+                with self.assertRaises(ValueError):
+                    compare("image", Path("/inputs"), RENAMED, RENAMED_DIGEST, browser=True)
+
+    @unittest.skipUnless(os.getenv("PSTACK_BROWSER_MEDIA"), "requires signed Linux PR 731 media and Docker")
+    def test_signed_browser_trial(self):
+        result = subprocess.check_output([sys.executable, "-I", CLI, "--browser", os.environ["PSTACK_BROWSER_MEDIA"],
+                                          os.environ["PSTACK_BROWSER_KEY"]])
+        report = json.loads(result)
+        self.assertEqual(report["pstack"], RENAMED)
+        first, second = report["builds"]
+        self.assertEqual(first, second)
+        self.assertEqual(first["sha256"], RENAMED_DIGEST)
+        self.assertEqual(report["browser"]["browserReplays"], 9)
+        self.assertEqual(report["browser"]["scopedReplays"], 8)
+        self.assertEqual(report["browser"]["nodeTests"], [30, 24, 18])
