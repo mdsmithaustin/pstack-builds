@@ -13,10 +13,21 @@ import unittest
 from unittest.mock import patch
 
 CLI = Path(__file__).resolve().parents[1] / "tools/workshop-rehearsal"
+ORIGINAL = "5e6451bca2f03aeb6fa909f2fc6becb7b5ad3798"
+RENAMED = "9dc94cf5cf4d27cf62a450932b274b626e60b460"
+RENAMED_DIGEST = "30c7060b54f3400b03a799fc1ceada31a912916bff6a44ba80c6f21c8334601f"
 PILOT = "bbf3c3ee77da00aaef2c2869a5afd2dfb712bcbac85c5c6f242f01faa9697c91"
 
 
 class WorkshopRehearsal(unittest.TestCase):
+    def test_only_reviewed_merges_select_an_archive(self):
+        digest = runpy.run_path(str(CLI))["pilot_digest"]
+        self.assertEqual(digest(ORIGINAL, 703), PILOT)
+        self.assertEqual(digest(RENAMED, 731), RENAMED_DIGEST)
+        for commit, number in [(ORIGINAL, 731), (RENAMED, 703), ("0" * 40, 731), (RENAMED, 731.0)]:
+            with self.subTest(commit=commit, number=number), self.assertRaises(ValueError):
+                digest(commit, number)
+
     def test_bad_signature(self):
         """WD-1 "Verify the signed inventory using the independently retained public key." """
         with tempfile.TemporaryDirectory() as tmp:
@@ -65,7 +76,15 @@ class WorkshopRehearsal(unittest.TestCase):
             with self.subTest(index=index), patch.object(subprocess, "check_output",
                                                         side_effect=["\n".join(good), "\n".join(second)]):
                 with self.assertRaises(ValueError):
-                    compare("image", Path("/inputs"))
+                    compare("image", Path("/inputs"), ORIGINAL, PILOT)
+
+    def test_renamed_build_rejects_two_matching_original_archives(self):
+        compare = runpy.run_path(str(CLI))["compare"]
+        original = "\n".join(['{"dnsDenied":true,"tcpDenied":true}', PILOT, "123",
+                              "Packed Workshop listener, brief and Figma routes passed.",
+                              "missing dependency rejected", "changed digest rejected"])
+        with patch.object(subprocess, "check_output", return_value=original), self.assertRaises(ValueError):
+            compare("image", Path("/inputs"), RENAMED, RENAMED_DIGEST)
 
     @unittest.skipUnless(os.getenv("PSTACK_WORKSHOP_MEDIA"), "requires signed local media and Docker")
     def test_signed_rehearsal(self):
@@ -75,9 +94,16 @@ class WorkshopRehearsal(unittest.TestCase):
         WD-6 "Compare two clean rebuilds."
         WD-7 "Run a negative test with a required input removed and another with a changed digest."
         """
-        report = json.loads(subprocess.check_output([sys.executable, "-I", CLI, os.environ["PSTACK_WORKSHOP_MEDIA"],
-                                                     os.environ["PSTACK_WORKSHOP_KEY"]]))
-        self.assertEqual(report["pstack"], "5e6451bca2f03aeb6fa909f2fc6becb7b5ad3798")
+        self.check_signed_rehearsal("PSTACK_WORKSHOP", ORIGINAL, PILOT)
+
+    @unittest.skipUnless(os.getenv("PSTACK_RENAMED_WORKSHOP_MEDIA"), "requires signed local media and Docker")
+    def test_signed_renamed_rehearsal(self):
+        self.check_signed_rehearsal("PSTACK_RENAMED_WORKSHOP", RENAMED, RENAMED_DIGEST)
+
+    def check_signed_rehearsal(self, prefix, commit, digest):
+        report = json.loads(subprocess.check_output([sys.executable, "-I", CLI, os.environ[prefix + "_MEDIA"],
+                                                     os.environ[prefix + "_KEY"]]))
+        self.assertEqual(report["pstack"], commit)
         env = report["environment"]
         self.assertEqual(env["platform"], "linux/amd64")
         self.assertEqual(env["network"], "none")
@@ -85,7 +111,7 @@ class WorkshopRehearsal(unittest.TestCase):
         self.assertRegex(env["image"], r"^sha256:[a-f0-9]{64}$")
         first, second = report["builds"]
         self.assertEqual(first, second)
-        self.assertEqual(first["sha256"], PILOT)
+        self.assertEqual(first["sha256"], digest)
         self.assertGreater(first["bytes"], 0)
         self.assertEqual(first["isolation"], {"dnsDenied": True, "tcpDenied": True})
         self.assertEqual(first["trial"], "Packed Workshop listener, brief and Figma routes passed.")

@@ -10,9 +10,11 @@ import tarfile
 import tempfile
 
 TOOLS = Path(__file__).resolve().parent
-PSTACK = "5e6451bca2f03aeb6fa909f2fc6becb7b5ad3798"
+PILOTS = {
+    "5e6451bca2f03aeb6fa909f2fc6becb7b5ad3798": (703, "bbf3c3ee77da00aaef2c2869a5afd2dfb712bcbac85c5c6f242f01faa9697c91"),
+    "9dc94cf5cf4d27cf62a450932b274b626e60b460": (731, "30c7060b54f3400b03a799fc1ceada31a912916bff6a44ba80c6f21c8334601f"),
+}
 LOCK = "70321789dc972fc35bb64fb41632081da182fde8c953f22886fcc006198fa60a"
-PILOT = "bbf3c3ee77da00aaef2c2869a5afd2dfb712bcbac85c5c6f242f01faa9697c91"
 SOURCE_MANIFEST = "3121d3354f082dc65f8ac378dcd9cf1f01f6500ce5365c3e684ac267c57cbd8f"
 BUILD = r"""
 mkdir recovered
@@ -95,7 +97,13 @@ def stage_runtime(reference, runtime):
             (runtime / name).chmod(0o444)
 
 
-def compare(image, inputs):
+def pilot_digest(commit, number):
+    if commit not in PILOTS or type(number) is not int or number != PILOTS[commit][0]:
+        raise ValueError("Unrecognized Workshop commit and pull request pair")
+    return PILOTS[commit][1]
+
+
+def compare(image, inputs, commit, expected_digest):
     builds = []
     for _ in range(2):
         output = subprocess.check_output([
@@ -103,10 +111,10 @@ def compare(image, inputs):
             "--user", "ubuntu", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--mount", f"type=bind,src={inputs},dst=/inputs,readonly",
             image, "env", "-i", "HOME=/home/ubuntu", "PATH=/usr/local/bin:/usr/bin:/bin",
-            "sh", "-ec", BUILD, "build", PSTACK], text=True)
+            "sh", "-ec", BUILD, "build", commit], text=True)
         probe, digest, size, trial, *controls = output.splitlines()
         size = int(size)
-        if (probe != '{"dnsDenied":true,"tcpDenied":true}' or digest != PILOT or size <= 0
+        if (probe != '{"dnsDenied":true,"tcpDenied":true}' or digest != expected_digest or size <= 0
                 or trial != "Packed Workshop listener, brief and Figma routes passed."
                 or controls != ["missing dependency rejected", "changed digest rejected"]):
             raise ValueError("Incomplete Workshop rehearsal or unexpected pilot digest")
@@ -123,8 +131,8 @@ def rehearse(media, key, work):
     restored.mkdir()
     restore["verify_objects"](media, entries, restored)
     selection = json.loads((restored / "selection.json").read_bytes())
-    if selection["repositories"]["pstack"]["commit"] != PSTACK or selection["pull_request"]["number"] != 703:
-        raise ValueError("Expected the PStack PR 703 merge")
+    commit = selection["repositories"]["pstack"]["commit"]
+    expected_digest = pilot_digest(commit, selection["pull_request"]["number"])
     inputs = work / "inputs"
     inputs.mkdir()
     inputs.chmod(0o755)
@@ -135,7 +143,8 @@ def rehearse(media, key, work):
     environment = runpy.run_path(str(TOOLS / "environment"))["exercise"](restored / "linux")
     if not environment["dnsDenied"] or not environment["tcpDenied"]:
         raise ValueError("Missing isolation evidence")
-    return dict(pstack=PSTACK, environment=environment, builds=compare(environment["image"], inputs))
+    builds = compare(environment["image"], inputs, commit, expected_digest)
+    return dict(pstack=commit, environment=environment, builds=builds)
 
 
 if __name__ == "__main__":
