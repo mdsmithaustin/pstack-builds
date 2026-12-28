@@ -8,9 +8,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 
 CLI = Path(__file__).resolve().parents[1] / "tools/workshop-release"
+LINUX_RUNTIME = "6a6b8899a7934cdbe0993592f4de3269583d7b036a6808f9670a70dd59fafdd5"
 
 
 class WorkshopRelease(unittest.TestCase):
@@ -48,3 +50,98 @@ class WorkshopRelease(unittest.TestCase):
                 asset = output / name
                 self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(), digest)
                 self.assertEqual(report["assets"][name], {"sha256": digest, "bytes": asset.stat().st_size})
+
+    def test_fetch_writes_an_inputs_directory_without_the_published_editor(self):
+        """LW-1 "Agreed. Proceed on autopilot with Linux Workshop through pstack-builds." """
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / "bundle.tar.gz"
+            with tarfile.open(bundle, "w:gz") as archive:
+                for name, data in (("source.tgz", b"source"), ("index.db", b"index")):
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(data)
+                    archive.addfile(entry, io.BytesIO(data))
+            registry = "https://registry.npmjs.org"
+            downloads = []
+
+            def download(work, env, url, path):
+                downloads.append(url)
+                path.write_bytes(url.encode())
+
+            def run(cwd, env, *args):
+                store = Path(args[-1])
+                (store / "v11/projects").mkdir(parents=True)
+                (store / "v11/files").mkdir()
+
+            recipe = types.SimpleNamespace(
+                REGISTRY=registry, PNPM="pnpm.tgz", LAVISH="lavish.tgz", REVISION="abc", WORKSHOP=root,
+                download=download, run=run, source_inputs=lambda source, work: (root, "pnpm.cjs"),
+                toolchain=lambda work, env: {}, sha256=lambda path: "", files=lambda store: {},
+                write_json=lambda path, record: path.write_text(json.dumps(record)),
+                require_sha256=lambda path, digest: None, verify_integrity=lambda path, integrity: None,
+                locked_tarballs=lambda folders: {"editor.tgz": (f"{registry}/lavish-axi/-/lavish.tgz", ""),
+                                                 "zod.tgz": (f"{registry}/zod/-/zod.tgz", "")},
+            )
+            fetch = runpy.run_path(str(CLI))["fetch_inputs"]
+            source, reference = fetch(recipe, bundle, root, {}, root / "inputs", "store")
+            self.assertEqual((source, reference), (root / "inputs/source", root / "inputs/reference"))
+            self.assertEqual((source / "source.tgz").read_bytes(), b"source")
+            self.assertEqual((source / "store/v11/index.db").read_bytes(), b"index")
+            self.assertFalse((source / "store/v11/projects").exists())
+            self.assertEqual(sorted(p.name for p in reference.iterdir()), ["zod.tgz"])
+            self.assertNotIn(f"{registry}/lavish-axi/-/lavish.tgz", downloads)
+
+    def test_fetch_requires_a_source_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, "-I", CLI, directory, Path(directory) / "out", "--inputs",
+                                     directory, "--fetch"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("--fetch requires --source", result.stderr)
+            self.assertFalse((Path(directory) / "out").exists())
+
+    @unittest.skipUnless(os.getenv("PSTACK_LINUX_RELEASE_INPUTS"), "requires Ubuntu x86-64 without network and staged inputs")
+    def test_linux_release_from_staging(self):
+        """LW-1 "Agreed. Proceed on autopilot with Linux Workshop through pstack-builds." """
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "release"
+            subprocess.run([sys.executable, "-I", CLI, os.environ["PSTACK_REPO"], output,
+                            "--inputs", os.environ["PSTACK_LINUX_RELEASE_INPUTS"]], check=True)
+            report = json.loads((output / "release.json").read_bytes())
+            self.assertEqual(report["tag"], "workshop-linux-x64-7166bb68b")
+            self.assertEqual(report["pstack"], "7166bb68beecfa5d56f39b899c5ba02e72d953a1")
+            for name, digest in {
+                "pstack-workshop-linux-x64.tar.gz": LINUX_RUNTIME,
+                "workshop-source-linux-x64-952b8086.tar.gz": "078a2da07bc02f659d235348be00dfb50a24abb8ce2906949ce051366b5f480a",
+            }.items():
+                asset = output / name
+                self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(), digest)
+                self.assertEqual(report["assets"][name], {"sha256": digest, "bytes": asset.stat().st_size})
+            with tarfile.open(output / "pstack-workshop-linux-x64.tar.gz") as archive:
+                readme = archive.extractfile("pstack-workshop/README.md").read().decode()
+                build = json.load(archive.extractfile("pstack-workshop/editor-build.json"))
+            self.assertIn("Ubuntu 24.04 x86-64", readme)
+            self.assertNotIn("Mac", readme)
+            self.assertEqual((build["toolchain"]["os"], build["toolchain"]["arch"]), ("linux", "x64"))
+            self.assertEqual(build["os_baseline"], "Ubuntu 24.04.5 LTS")
+            self.assertNotIn("host", build)
+
+    def test_fetch_requires_a_source_bundle_on_any_platform(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = "import runpy, sys; sys.platform = 'sunos5'; sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
+            result = subprocess.run([sys.executable, "-I", "-c", run, CLI, directory, Path(directory) / "out",
+                                     "--inputs", directory, "--fetch"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("--fetch requires --source", result.stderr)
+
+    @unittest.skipUnless(os.getenv("PSTACK_LINUX_RELEASE_INPUTS"), "requires Ubuntu x86-64 without network and staged inputs")
+    def test_linux_release_ignores_the_caller_git_environment(self):
+        """LW-1 "Agreed. Proceed on autopilot with Linux Workshop through pstack-builds." """
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "release"
+            index = Path(directory) / "unrelated-index"
+            index.write_bytes(b"")
+            subprocess.run([sys.executable, "-I", CLI, os.environ["PSTACK_REPO"], output,
+                            "--inputs", os.environ["PSTACK_LINUX_RELEASE_INPUTS"]],
+                           check=True, env={**os.environ, "GIT_INDEX_FILE": str(index)})
+            self.assertEqual(hashlib.sha256((output / "pstack-workshop-linux-x64.tar.gz").read_bytes()).hexdigest(),
+                             LINUX_RUNTIME)

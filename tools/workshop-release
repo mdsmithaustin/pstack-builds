@@ -2,6 +2,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import gzip
 import io
+import json
 import os
 from pathlib import Path
 import platform
@@ -11,14 +12,26 @@ import sys
 import tarfile
 import tempfile
 
-PSTACK = "f031207a2280ec5307cad8cf7316e2abd5e35922"
-TAG = "workshop-macos-arm64-f031207a2"
-RUNTIME = "pstack-workshop-darwin-arm64.tar.gz"
-SHA256 = "998d3ecdf765a96a827eea347281b393c8c961abcbbb672cb77b53c6d454bfc6"
-SOURCE = "workshop-source-952b8086.tar.gz"
-BUNDLE_SHA256 = "c744cfc803aa174103081d4c048d04fda92a8add3207517d5fcf78ff3ef9fab9"
-STORE = "e91a977ac1834bafc365640d2fc72ab0e8f116187226cf28e1cc936a6f106d66"
+TARGETS = {
+    ("darwin", "arm64"): dict(
+        pstack="f031207a2280ec5307cad8cf7316e2abd5e35922", tag="workshop-macos-arm64-f031207a2",
+        runtime="pstack-workshop-darwin-arm64.tar.gz",
+        sha256="998d3ecdf765a96a827eea347281b393c8c961abcbbb672cb77b53c6d454bfc6",
+        source="workshop-source-952b8086.tar.gz",
+        bundle_sha256="c744cfc803aa174103081d4c048d04fda92a8add3207517d5fcf78ff3ef9fab9",
+        store="e91a977ac1834bafc365640d2fc72ab0e8f116187226cf28e1cc936a6f106d66",
+    ),
+    ("linux", "x86_64"): dict(
+        pstack="7166bb68beecfa5d56f39b899c5ba02e72d953a1", tag="workshop-linux-x64-7166bb68b",
+        runtime="pstack-workshop-linux-x64.tar.gz",
+        sha256="6a6b8899a7934cdbe0993592f4de3269583d7b036a6808f9670a70dd59fafdd5",
+        source="workshop-source-linux-x64-952b8086.tar.gz",
+        bundle_sha256="078a2da07bc02f659d235348be00dfb50a24abb8ce2906949ce051366b5f480a",
+        store="12bf68297b4b99bbf6fc86f2d70fa5e250c3ca4c5bac3d6ad89f9fc5eba047cd",
+    ),
+}
 INDEX = "store/v11/index.db"
+LINUX_README = Path(__file__).with_name("workshop-linux-README.md")
 
 
 def bundle_source(source, revision, output):
@@ -32,10 +45,10 @@ def bundle_source(source, revision, output):
             archive.addfile(entry, io.BytesIO(data))
 
 
-def fetch_inputs(recipe, bundle, work, env):
-    source = work / "inputs"
-    source.mkdir()
-    reference = work / "reference"
+def fetch_inputs(recipe, bundle, work, env, folder, store_digest):
+    source = folder / "source"
+    reference = folder / "reference"
+    source.mkdir(parents=True)
     reference.mkdir()
     with tarfile.open(bundle) as archive:
         (source / "source.tgz").write_bytes(archive.extractfile("source.tgz").read())
@@ -51,7 +64,7 @@ def fetch_inputs(recipe, bundle, work, env):
         "toolchain": recipe.toolchain(work, env), "revision": recipe.REVISION,
         "lock_sha256": recipe.sha256(editor / "pnpm-lock.yaml"), "files": recipe.files(store),
     })
-    recipe.require_sha256(source / "store.json", STORE)
+    recipe.require_sha256(source / "store.json", store_digest)
 
     def fetch(item):
         filename, (url, integrity) = item
@@ -64,7 +77,26 @@ def fetch_inputs(recipe, bundle, work, env):
     return source, reference
 
 
-def release(args, work, output):
+def package_linux(store_digest, checkout, source, reference, runtime, root):
+    import package_workshop
+    import rebuild_workshop as recipe
+    import trial_workshop
+
+    shutil.copyfile(LINUX_README, checkout / "tools/workshop/README.md")
+    root.mkdir()
+    env = recipe.environment(root)
+    recipe.rebuild(source, root, root, env, recipe.toolchain(root, env), store_digest, workshop=True)
+    build = json.loads((root / "build.json").read_text())
+    del build["host"]
+    recipe.write_json(root / "build.json", build)
+    env.update(TMPDIR=str(root), NPM_CONFIG_OFFLINE="true")
+    (root / "home/.npmrc").write_text("offline=true\n")
+    launcher = trial_workshop.prepare(root, env, root / recipe.LAVISH, reference)
+    cache = json.loads(recipe.run(root, env, "node", str(launcher), "readiness", capture=True))["cache"]
+    package_workshop.package(root, Path(cache), runtime)
+
+
+def release(args, target, work, output):
     checkout = work / "pstack"
     node = shutil.which("node")
     if not node:
@@ -72,52 +104,76 @@ def release(args, work, output):
     env = dict(HOME=str(work), TMPDIR=str(work), PATH=f"{Path(node).resolve().parent}:/usr/bin:/bin")
     subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", args.pstack.resolve(), checkout],
                    check=True, env=env)
-    subprocess.run(["git", "checkout", "--quiet", "--detach", PSTACK], cwd=checkout, check=True, env=env)
+    subprocess.run(["git", "checkout", "--quiet", "--detach", target["pstack"]], cwd=checkout, check=True, env=env)
     sys.path.insert(0, str(checkout / "tools"))
     import rebuild_workshop as recipe
 
-    bundle = output / SOURCE
+    if args.fetch:
+        bundle = work / target["source"]
+        shutil.copyfile(args.source, bundle)
+        recipe.require_sha256(bundle, target["bundle_sha256"])
+        fetch_inputs(recipe, bundle, work, recipe.environment(work), output, target["store"])
+        recipe.rename_exclusive(output, args.output)
+        return
+    bundle = output / target["source"]
     if args.inputs:
         source = args.inputs.resolve() / "source"
         reference = args.inputs.resolve() / "reference"
         recipe.require_sha256(source / "source.tgz", recipe.SOURCE_SHA256)
         bundle_source(source, recipe.REVISION, bundle)
-        recipe.require_sha256(bundle, BUNDLE_SHA256)
+        recipe.require_sha256(bundle, target["bundle_sha256"])
     else:
         shutil.copyfile(args.source, bundle)
-        recipe.require_sha256(bundle, BUNDLE_SHA256)
-        source, reference = fetch_inputs(recipe, bundle, work, recipe.environment(work))
+        recipe.require_sha256(bundle, target["bundle_sha256"])
+        source, reference = fetch_inputs(recipe, bundle, work, recipe.environment(work), work / "inputs",
+                                         target["store"])
 
-    runtime = output / RUNTIME
-    recipe.run(checkout, env, sys.executable, "-EB", "tools/package_workshop.py", source,
-               "--store-digest", STORE, "--tarballs", reference, runtime, prefix=recipe.offline_prefix())
-    recipe.require_sha256(runtime, SHA256)
+    runtime = output / target["runtime"]
+    if sys.platform == "linux":
+        previous = os.umask(0o077)
+        recipe.run(checkout / "tools", env, sys.executable, "-EB", "-c",
+                   "import runpy, sys; from pathlib import Path; "
+                   "runpy.run_path(sys.argv[1])['package_linux'](sys.argv[2], *map(Path, sys.argv[3:]))",
+                   __file__, target["store"], checkout, source, reference, runtime, work / "build")
+        os.umask(previous)
+    else:
+        recipe.run(checkout, env, sys.executable, "-EB", "tools/package_workshop.py", source,
+                   "--store-digest", target["store"], "--tarballs", reference, runtime,
+                   prefix=recipe.offline_prefix())
+    recipe.require_sha256(runtime, target["sha256"])
     with tarfile.open(runtime) as archive:
         for name in ("LICENSE", "runtime/NOTICE.txt", "runtime/editor/LICENSE", "runtime/editor/THIRD-PARTY-NOTICES.md"):
             if not archive.extractfile("pstack-workshop/" + name).read().strip():
                 raise ValueError(f"Empty notice: {name}")
     recipe.write_json(output / "release.json", {
-        "tag": TAG, "pstack": PSTACK, "revision": recipe.REVISION, "source_sha256": recipe.SOURCE_SHA256,
-        "assets": {RUNTIME: {"sha256": SHA256, "bytes": runtime.stat().st_size},
-                   SOURCE: {"sha256": BUNDLE_SHA256, "bytes": bundle.stat().st_size}},
+        "tag": target["tag"], "pstack": target["pstack"], "revision": recipe.REVISION,
+        "source_sha256": recipe.SOURCE_SHA256,
+        "assets": {target["runtime"]: {"sha256": target["sha256"], "bytes": runtime.stat().st_size},
+                   target["source"]: {"sha256": target["bundle_sha256"], "bytes": bundle.stat().st_size}},
     })
     recipe.rename_exclusive(output, args.output)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Build the pinned Apple silicon Workshop release.")
+    parser = argparse.ArgumentParser(description="Build the pinned Workshop release for Apple silicon or Ubuntu x86-64.")
     parser.add_argument("pstack", type=Path)
     parser.add_argument("output", type=Path)
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--source", type=Path)
     inputs.add_argument("--inputs", type=Path)
+    parser.add_argument("--fetch", action="store_true", help="only fetch --source inputs for an offline --inputs build")
     args = parser.parse_args()
-    if sys.platform != "darwin" or platform.machine() != "arm64":
-        parser.error("Use native Python on Apple silicon")
+    if args.fetch and not args.source:
+        parser.error("--fetch requires --source")
+    target = TARGETS.get((sys.platform, platform.machine()))
+    if not target:
+        parser.error("Use native Python on Apple silicon or Ubuntu x86-64")
+    if sys.platform == "linux" and args.source and not args.fetch:
+        parser.error("On Linux, fetch with --source --fetch, then build with --inputs and networking disabled")
     if args.output.exists() or args.output.is_symlink():
         parser.error("Use a fresh output directory")
     os.umask(0o022)
     with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
-        output = Path(stage).resolve() / TAG
+        output = Path(stage).resolve() / target["tag"]
         output.mkdir(mode=0o700)
-        release(args, Path(scratch).resolve(), output)
+        release(args, target, Path(scratch).resolve(), output)
