@@ -1,0 +1,125 @@
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+
+TOOLS = Path(__file__).resolve().parent
+PSTACK = "aa9cfa6003cd22f2a575c5b679cc74b9524cc2ad"
+PILOT = "670a520a4bbd44182cc6c221a7b72d51bafb41b93aa59c5a9333fc3aa9f01d00"
+CLIENT = "8453c2643342f5ca65a935f7e764288efc7e3e45e8af7f2e13b4b4fad61b51ab"
+STORE = "e91a977ac1834bafc365640d2fc72ab0e8f116187226cf28e1cc936a6f106d66"
+NODE = "node-v26.13.1-darwin-arm64"
+CHROME = "chrome-headless-shell-mac-arm64"
+INPUTS = {
+    NODE + ".tar.xz": "af6202f5370a3a5209e85dc543758dfd9f44c8726626a236730cd603a67a8559",
+    CHROME + ".zip": "b3d3f679305164de15141ae6d47ee77684aeaf27df18385e0e511601e38ca3da",
+    "installer.tar.gz": "c52b83d314e1d182ab498e98cedada192a095c5e8c98406af59e4d5bc1a27489",
+    "workshop-macos-source.tar.gz": "e915997d56349873b2b581bfd4203b4212bfc9df946078f0a74afb271d63d016",
+    "workshop-macos-reference.tar": "14b4c790906347e46a4b568f3b4515f40bab63759388d932ad03c0cdea6c9f56",
+}
+OFFLINE = "(version 1) (allow default) (deny network*)"
+LOOPBACK = OFFLINE + """
+(allow network-inbound network-bind (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))"""
+
+
+def browser_evidence(output):
+    first, second = output.splitlines()
+    edit = first.removeprefix(f"open served {CLIENT} and closed with ")
+    if not edit or edit == first or second != f"reopen served {CLIENT} and closed with {edit}":
+        raise ValueError("Missing Workshop edit or unexpected client on reopen")
+    return dict(client=CLIENT, edit=edit)
+
+
+def trial(inputs, work):
+    env = dict(HOME=str(work), TMPDIR=str(work), PATH=f"{work / NODE}/bin:/usr/bin:/bin",
+               CHROME=str(work / CHROME / "chrome-headless-shell"), CI="1", DISABLE_TELEMETRY="1",
+               npm_config_offline="true", npm_config_ignore_scripts="true", npm_config_audit="false",
+               npm_config_update_notifier="false")
+
+    def run(*args, cwd=work, profile=OFFLINE):
+        return subprocess.check_output(["/usr/bin/sandbox-exec", "-p", profile, *args],
+                                       cwd=cwd, env=env, text=True).strip()
+
+    for name in INPUTS:
+        run("/usr/bin/tar", "-xpf", inputs / name)
+    checkout = work / "pstack"
+    run("git", "clone", "-q", "-b", "selected", inputs / "pstack.bundle", checkout)
+    if run("git", "rev-parse", "HEAD", cwd=checkout) != PSTACK or run("git", "status", "--porcelain", cwd=checkout):
+        raise ValueError("Expected a clean checkout of the Workshop pilot")
+
+    for name in ("README.md", "workshop.mjs"):
+        (checkout / "tools/workshop" / name).chmod(0o644)
+    archive = work / "pstack-workshop.tar.gz"
+    output = run(sys.executable, "-EB", checkout / "tools/package_workshop.py", work / "source",
+                 "--store-digest", STORE, "--tarballs", work / "reference", archive)
+    isolation = json.loads(output.splitlines()[0])
+    if isolation != {"dnsDenied": True, "tcpDenied": True}:
+        raise ValueError("Missing network isolation evidence")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if digest != PILOT:
+        raise ValueError(f"Unexpected Workshop archive SHA-256: {digest}")
+
+    installer = work / "install"
+    installer.mkdir()
+    archives = runpy.run_path(str(TOOLS / "installer"))["stage"](installer, work / "installer")
+    run("npm", "cache", "add", *archives)
+    run("npm", "ci", cwd=installer)
+    run(installer / "node_modules/.bin/skills", "add", checkout, "--skill", "workshop",
+        "--agent", "codex", "--yes", "--copy")
+
+    suite = work / ".agents/tests/workshop"
+    suite.mkdir(parents=True)
+    for name in ("package.json", "package-lock.json", "prebuilt.mjs", "press.json"):
+        shutil.copyfile(checkout / "tests/workshop" / name, suite / name)
+    packages = json.loads((suite / "package-lock.json").read_bytes())["packages"]
+    for name, package in packages.items():
+        if name:
+            digest512 = base64.b64decode(package["integrity"].removeprefix("sha512-")).hex()
+            run("npm", "cache", "add", work / "reference" / (digest512 + ".tgz"))
+    run("npm", "ci", cwd=suite)
+    browser = browser_evidence(run("node", suite / "prebuilt.mjs", archive, profile=LOOPBACK))
+    return dict(sha256=digest, bytes=archive.stat().st_size, isolation=isolation, browser=browser)
+
+
+def rehearse(media, key):
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        raise ValueError("Use native Python on Apple silicon")
+    restore = runpy.run_path(str(TOOLS / "restore"))
+    entries = restore["authenticated_inventory"](media, key)
+    inventory = {entry.name: entry.sha256 for entry in entries}
+    for name, digest in INPUTS.items():
+        if inventory.get(name) != digest:
+            raise ValueError(f"Missing or unexpected Mac input: {name}")
+    with tempfile.TemporaryDirectory() as scratch:
+        inputs = Path(scratch).resolve()
+        restore["verify_objects"](media, entries, inputs)
+        selection = json.loads((inputs / "selection.json").read_bytes())
+        number = selection["pull_request"]["number"]
+        if type(number) is not int or number != 754 or selection["repositories"]["pstack"]["commit"] != PSTACK:
+            raise ValueError("Expected the reviewed PStack PR 754 merge")
+        builds = []
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as home:
+                builds.append(trial(inputs, Path(home).resolve()))
+        return dict(pstack=PSTACK, macOS=platform.mac_ver()[0], builds=builds)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Restore Workshop twice offline on Apple silicon.")
+    parser.add_argument("media", type=Path)
+    parser.add_argument("public_key", type=Path)
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        print(json.dumps(rehearse(args.media, args.public_key)))
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        parser.exit(1, f"Mac Workshop rehearsal failed: {error}\n")
