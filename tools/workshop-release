@@ -1,0 +1,123 @@
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import gzip
+import io
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+PSTACK = "f031207a2280ec5307cad8cf7316e2abd5e35922"
+TAG = "workshop-macos-arm64-f031207a2"
+RUNTIME = "pstack-workshop-darwin-arm64.tar.gz"
+SHA256 = "998d3ecdf765a96a827eea347281b393c8c961abcbbb672cb77b53c6d454bfc6"
+SOURCE = "workshop-source-952b8086.tar.gz"
+BUNDLE_SHA256 = "c744cfc803aa174103081d4c048d04fda92a8add3207517d5fcf78ff3ef9fab9"
+STORE = "e91a977ac1834bafc365640d2fc72ab0e8f116187226cf28e1cc936a6f106d66"
+INDEX = "store/v11/index.db"
+
+
+def bundle_source(source, revision, output):
+    with tarfile.open(source / "source.tgz") as snapshot:
+        license_text = snapshot.extractfile(f"lavish-axi-{revision}/LICENSE").read()
+    with gzip.GzipFile(output, "wb", mtime=0) as stream, tarfile.open(fileobj=stream, mode="w") as archive:
+        for name, data in (("LICENSE", license_text), ("source.tgz", (source / "source.tgz").read_bytes()),
+                           ("index.db", (source / INDEX).read_bytes())):
+            entry = tarfile.TarInfo(name)
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+
+
+def fetch_inputs(recipe, bundle, work, env):
+    source = work / "inputs"
+    source.mkdir()
+    reference = work / "reference"
+    reference.mkdir()
+    with tarfile.open(bundle) as archive:
+        (source / "source.tgz").write_bytes(archive.extractfile("source.tgz").read())
+        index = archive.extractfile("index.db").read()
+    recipe.download(work, env, f"{recipe.REGISTRY}/pnpm/-/{recipe.PNPM}", source / recipe.PNPM)
+    editor, pnpm = recipe.source_inputs(source, work)
+    store = source / "store"
+    recipe.run(editor, env, "node", pnpm, "fetch", "--frozen-lockfile", "--ignore-scripts", "--store-dir", store)
+    if (store / "v11/projects").exists():
+        shutil.rmtree(store / "v11/projects")
+    (source / INDEX).write_bytes(index)
+    recipe.write_json(source / "store.json", {
+        "toolchain": recipe.toolchain(work, env), "revision": recipe.REVISION,
+        "lock_sha256": recipe.sha256(editor / "pnpm-lock.yaml"), "files": recipe.files(store),
+    })
+    recipe.require_sha256(source / "store.json", STORE)
+
+    def fetch(item):
+        filename, (url, integrity) = item
+        if url != f"{recipe.REGISTRY}/lavish-axi/-/{recipe.LAVISH}":
+            recipe.download(work, env, url, reference / filename)
+            recipe.verify_integrity(reference / filename, integrity)
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        list(pool.map(fetch, recipe.locked_tarballs([recipe.WORKSHOP]).items()))
+    return source, reference
+
+
+def release(args, work, output):
+    checkout = work / "pstack"
+    node = shutil.which("node")
+    if not node:
+        raise SystemExit("Install native Node 26.13.1")
+    env = dict(HOME=str(work), TMPDIR=str(work), PATH=f"{Path(node).resolve().parent}:/usr/bin:/bin")
+    subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", args.pstack.resolve(), checkout],
+                   check=True, env=env)
+    subprocess.run(["git", "checkout", "--quiet", "--detach", PSTACK], cwd=checkout, check=True, env=env)
+    sys.path.insert(0, str(checkout / "tools"))
+    import rebuild_workshop as recipe
+
+    bundle = output / SOURCE
+    if args.inputs:
+        source = args.inputs.resolve() / "source"
+        reference = args.inputs.resolve() / "reference"
+        recipe.require_sha256(source / "source.tgz", recipe.SOURCE_SHA256)
+        bundle_source(source, recipe.REVISION, bundle)
+        recipe.require_sha256(bundle, BUNDLE_SHA256)
+    else:
+        shutil.copyfile(args.source, bundle)
+        recipe.require_sha256(bundle, BUNDLE_SHA256)
+        source, reference = fetch_inputs(recipe, bundle, work, recipe.environment(work))
+
+    runtime = output / RUNTIME
+    recipe.run(checkout, env, sys.executable, "-EB", "tools/package_workshop.py", source,
+               "--store-digest", STORE, "--tarballs", reference, runtime, prefix=recipe.offline_prefix())
+    recipe.require_sha256(runtime, SHA256)
+    with tarfile.open(runtime) as archive:
+        for name in ("LICENSE", "runtime/NOTICE.txt", "runtime/editor/LICENSE", "runtime/editor/THIRD-PARTY-NOTICES.md"):
+            if not archive.extractfile("pstack-workshop/" + name).read().strip():
+                raise ValueError(f"Empty notice: {name}")
+    recipe.write_json(output / "release.json", {
+        "tag": TAG, "pstack": PSTACK, "revision": recipe.REVISION, "source_sha256": recipe.SOURCE_SHA256,
+        "assets": {RUNTIME: {"sha256": SHA256, "bytes": runtime.stat().st_size},
+                   SOURCE: {"sha256": BUNDLE_SHA256, "bytes": bundle.stat().st_size}},
+    })
+    recipe.rename_exclusive(output, args.output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Build the pinned Apple silicon Workshop release.")
+    parser.add_argument("pstack", type=Path)
+    parser.add_argument("output", type=Path)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--source", type=Path)
+    inputs.add_argument("--inputs", type=Path)
+    args = parser.parse_args()
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        parser.error("Use native Python on Apple silicon")
+    if args.output.exists() or args.output.is_symlink():
+        parser.error("Use a fresh output directory")
+    os.umask(0o022)
+    with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
+        output = Path(stage).resolve() / TAG
+        output.mkdir(mode=0o700)
+        release(args, Path(scratch).resolve(), output)
