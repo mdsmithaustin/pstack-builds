@@ -1,0 +1,141 @@
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+PSTACK = "f640bc52f3cbae02c189fe15e5dcdd5757a66551"
+TAG = "gatekeeper-macos-arm64-f640bc52f"
+REVISION = "91d52d7b96068808cfc2f49c872b81957028a3fc"
+SOURCE = "no-mistakes-91d52d7b.tar.gz"
+SOURCE_SHA256 = "b7c7215c84ec4c57c25b4d660bc11a8808eacebd85b8268a505116203894611d"
+KEY = "f7a0022e15820ca6aa090d15"
+BINARY = "pstack-gatekeeper-darwin-arm64"
+SHA256 = "0708c8dcab2b25ab116d14100867db6736a34fa8caedbacab190f1761a0a311c"
+NOTICES = "pstack-gatekeeper-notices.txt"
+NOTICES_SHA256 = "ecc47dc83c6301fb687785f70c0e74626a67763c224760556ca4cd63a1d65296"
+GO = "go1.25.0"
+PROXY = "https://proxy.golang.org"
+WRAPPER = "skills/poteto-mode/scripts/no-mistakes.py"
+LICENSE_NAME = re.compile(r"(licen[cs]e|copying|notice)([.-].*)?", re.IGNORECASE)
+PREPARE = "import runpy, sys; from pathlib import Path; print(runpy.run_path(sys.argv[1])['prepare'](Path(sys.argv[2])))"
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def require_sha256(path, expected):
+    if sha256(path) != expected:
+        raise ValueError(f"SHA-256 mismatch: {path.name}")
+
+
+def environment(work, go, proxy):
+    folders = {name: work / name for name in ("home", "cache", "state", "config", "gopath", "gomod", "gocache")}
+    for folder in folders.values():
+        folder.mkdir()
+    return dict(
+        HOME=str(folders["home"]), TMPDIR=str(work), XDG_CACHE_HOME=str(folders["cache"]),
+        XDG_STATE_HOME=str(folders["state"]), XDG_CONFIG_HOME=str(folders["config"]),
+        PATH=f"{go.parent}:/usr/bin:/bin", GOPATH=str(folders["gopath"]), GOMODCACHE=str(folders["gomod"]),
+        GOCACHE=str(folders["gocache"]), GOPROXY=proxy.resolve().as_uri() if proxy else PROXY,
+        GOSUMDB="off", GOVCS="*:off", GOWORK="off", GOTOOLCHAIN="local", CGO_ENABLED="1",
+    )
+
+
+def escape(module):
+    return re.sub("[A-Z]", lambda match: "!" + match.group().lower(), module)
+
+
+def bundled_modules(binary, env):
+    info = subprocess.run(["go", "version", "-m", binary], env=env, check=True, capture_output=True, text=True)
+    modules = {}
+    for line in info.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) > 3 and fields[1] == "dep":
+            modules[fields[2]] = fields[2:4]
+        elif len(fields) > 3 and fields[1] == "=>":
+            modules[next(reversed(modules))] = fields[2:4]
+    return sorted(modules.values())
+
+
+def notices(source_license, goroot, modules, cache):
+    sections = [("NoMistakes " + REVISION, source_license.read_text()),
+                (GO, (goroot / "LICENSE").read_text())]
+    for module, version in modules:
+        folder = cache / f"{escape(module)}@{version}"
+        files = sorted(path for path in folder.iterdir() if path.is_file() and LICENSE_NAME.fullmatch(path.name))
+        if not files:
+            raise ValueError(f"Missing license: {module} {version}")
+        sections += [(f"{module} {version} {path.name}", path.read_text()) for path in files]
+    return "".join(f"== {title}\n\n{text.strip()}\n\n" for title, text in sections)
+
+
+def rename_exclusive(staged, output):
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renamex_np(os.fsencode(staged), os.fsencode(output), 4) != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), output)
+
+
+def release(args, work, output):
+    go = shutil.which("go")
+    if not go:
+        raise SystemExit(f"Install native {GO}")
+    env = environment(work, Path(go).resolve(), args.proxy)
+    toolchain = subprocess.run(["go", "env", "GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOROOT"], env=env,
+                               check=True, capture_output=True, text=True).stdout.split()
+    if toolchain[:3] != [GO, "darwin", "arm64"]:
+        raise SystemExit(f"Install native {GO} for darwin/arm64")
+    checkout = work / "pstack"
+    subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", args.pstack.resolve(), checkout],
+                   check=True, env=env)
+    subprocess.run(["git", "checkout", "--quiet", "--detach", PSTACK], cwd=checkout, check=True, env=env)
+
+    source = output / SOURCE
+    shutil.copyfile(args.source, source)
+    require_sha256(source, SOURCE_SHA256)
+    built = Path(subprocess.run([sys.executable, "-IB", "-c", PREPARE, checkout / WRAPPER, source], env=env,
+                                check=True, stdout=subprocess.PIPE, text=True).stdout.strip())
+    if built.parent.name != KEY:
+        raise ValueError(f"Unexpected build key: {built.parent.name}")
+    binary = output / BINARY
+    shutil.copyfile(built, binary)
+    require_sha256(binary, SHA256)
+    binary.chmod(0o755)
+    text = notices(built.parent / "LICENSE", Path(toolchain[3]), bundled_modules(binary, env), Path(env["GOMODCACHE"]))
+    (output / NOTICES).write_text(text)
+    require_sha256(output / NOTICES, NOTICES_SHA256)
+    (output / "release.json").write_text(json.dumps({
+        "tag": TAG, "pstack": PSTACK, "revision": REVISION, "build_key": KEY, "go": GO,
+        "assets": {name: {"sha256": sha256(output / name), "bytes": (output / name).stat().st_size}
+                   for name in (BINARY, NOTICES, SOURCE)},
+    }, indent=2, sort_keys=True) + "\n")
+    rename_exclusive(output, args.output)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Build the pinned Apple silicon Gatekeeper release.")
+    parser.add_argument("pstack", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--source", type=Path, required=True, help="raw pinned NoMistakes source archive")
+    parser.add_argument("--proxy", type=Path, help="local Go module proxy directory for an offline build")
+    args = parser.parse_args()
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        parser.error("Use native Python on Apple silicon")
+    if args.output.exists() or args.output.is_symlink():
+        parser.error("Use a fresh output directory")
+    if args.proxy and not args.proxy.is_dir():
+        parser.error("Use an existing proxy directory")
+    os.umask(0o022)
+    with tempfile.TemporaryDirectory(dir="/tmp") as scratch, tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
+        output = Path(stage).resolve() / TAG
+        output.mkdir(mode=0o700)
+        release(args, Path(scratch).resolve(), output)

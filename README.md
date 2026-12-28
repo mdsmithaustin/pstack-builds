@@ -3,6 +3,8 @@ Release tooling for PStack Gatekeeper and PStack Workshop.
 
 [Build the Workshop release for Apple silicon](WORKSHOP-RELEASE.md) from retained source.
 
+[Build the Gatekeeper release for Apple silicon](GATEKEEPER-RELEASE.md) from retained source.
+
 [Stage both source histories](COLLECT.md) and [rehearse a source restore](DRILL.md) with a temporary test key.
 
 [Retain and exercise the Linux build image](ENVIRONMENT.md) for both products.
