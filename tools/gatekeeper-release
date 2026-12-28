@@ -91,7 +91,7 @@ def release(args, work, output):
         raise SystemExit(f"Install native {GO}")
     env = environment(work, Path(go).resolve(), args.proxy)
     toolchain = subprocess.run(["go", "env", "GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOROOT"], env=env,
-                               check=True, capture_output=True, text=True).stdout.split()
+                               check=True, capture_output=True, text=True).stdout.splitlines()
     if toolchain[:3] != [GO, "darwin", "arm64"]:
         raise SystemExit(f"Install native {GO} for darwin/arm64")
     checkout = work / "pstack"
