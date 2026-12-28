@@ -11,6 +11,8 @@ Release tooling for PStack Gatekeeper and PStack Workshop.
 
 [Rebuild the Workshop editor](REBUILD.md) twice offline and compare the archives with npm.
 
+[Restore Workshop on Apple silicon](WORKSHOP.md#restore-on-apple-silicon) with signed Mac trial media.
+
 [Rehearse the patched Workshop build and server](WORKSHOP.md) with signed Linux trial media.
 
 See [Recover a local PStack candidate](BOOTSTRAP.md) for collection, signing, and authenticated offline restore.

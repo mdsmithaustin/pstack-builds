@@ -1,5 +1,39 @@
 # Rehearse the patched Workshop editor offline
 
+## Restore on Apple silicon
+
+Use a trusted PStack Builds checkout on macOS 27.3.1 with native Python 3.14.7,
+Git, OpenSSL, and `sandbox-exec`. Keep the trial private. Production signing
+and restore approval stay with the maintainer. Off-site certification remains pending.
+
+1. Set `media` to the [signed trial directory](BOOTSTRAP.md) and `public_key` to the separate public test key.
+   Use [source collection](COLLECT.md) for PStack PR 754 at `aa9cfa6003cd22f2a575c5b679cc74b9524cc2ad`.
+   Keep the original archives pinned in `tools/workshop-mac`.
+   * Use `node-v26.13.1-darwin-arm64.tar.xz` and `chrome-headless-shell-mac-arm64.zip`.
+   * Keep the [installer files](INSTALLER.md#collect-online) under `installer/` in `installer.tar.gz`.
+   * Use `workshop-macos-source.tar.gz` with the collected `source/` and frozen store.
+   * Use `workshop-macos-reference.tar` with only the runtime and Playwright tarballs under `reference/`.
+     Exclude the published Lavish archive and any previous build output.
+2. Disable external networking and leave loopback available. Run this command at the checkout root.
+
+   ```sh
+   python3 -I tools/workshop-mac "$media" "$public_key"
+   ```
+
+3. Stop on a nonzero exit or missing JSON evidence. Save the report with the Builds revision.
+   Require two matching archive hashes and sizes, `dnsDenied` and `tcpDenied` both true,
+   the same browser client hash, and a different saved edit in each trial.
+
+Each trial uses a fresh private checkout. The pilot requires a `077` umask and
+mode `0644` for `tools/workshop/README.md` and `tools/workshop/workshop.mjs`.
+The driver verifies the rebuilt archive against the installed launcher's pin.
+It runs the selected revision's `prebuilt.mjs` against the installed skill.
+Only Node is on the consumer's path. The browser test checks the served client
+on open and reopen, the saved edit, and refusal of an invalid archive and incomplete runtime.
+The driver deletes both temporary installations and archives on exit.
+
+## Rehearse on Linux AMD64
+
 Use a trusted PStack Builds checkout with Python 3.10 or later, OpenSSL and local Docker.
 Enable Linux AMD64 containers and use the collector's Docker image store type.
 Keep inputs, logs and results private. Production signing and restore approval stay with the maintainer.
