@@ -7,18 +7,19 @@ The builder checks out that commit in a temporary clone.
 
 ## Prepare the builder image
 
-Set `image` to a local Ubuntu 24.04.5 LTS x86-64 image with these tools on `PATH`:
+Build the Linux image from `tools/workshop/Dockerfile` and keep it as
+[Retain the Linux build image](ENVIRONMENT.md) describes. The pinned digests come from
+the retained image `sha256:f475497ffc13fcad5d6f5abe453c9b7616ed0f65ae29248b75d74d4b0d7cfe64`,
+built from that Dockerfile. Ubuntu package versions can change when the Dockerfile is
+built again, so a new image may produce different digests. Check the digests below
+after any image change.
 
-- the distribution `python3` (3.12), `git`, `curl`, `ca-certificates`, `tar`, and `gzip`
-- Node 26.13.1 and npm 11.20.0 from the official `linux-x64` Node build
-
-Any image with these contents works. The pinned digests record the Ubuntu release,
-Node, and npm versions, so a different point release or toolchain changes the runtime digest.
-The release was built in a private image with these contents, running as its non-root user.
-Run the builder as a non-root user and mount only the directories each step names.
+Set `image` to the retained image ID and `pstack` to the PStack clone. Run each step as a
+non-root user. Mount inputs read-only and give each step a new, empty output directory.
 
 ```bash
-image=your-ubuntu-24.04-workshop-builder
+pstack=/path/to/pstack
+image=sha256:f475497ffc13fcad5d6f5abe453c9b7616ed0f65ae29248b75d74d4b0d7cfe64
 docker_options=(--rm --platform linux/amd64 --pull=never --user "$(id -u):$(id -g)"
   -v "$pstack:/pstack:ro" -v "$PWD/tools:/builds/tools:ro")
 ```
@@ -26,17 +27,20 @@ docker_options=(--rm --platform linux/amd64 --pull=never --user "$(id -u):$(id -
 ## Rebuild from the source asset
 
 Download `workshop-source-linux-x64-952b8086.tar.gz` from the PStack Builds release
-`workshop-linux-x64-7166bb68b` into a new directory and set `work` to its path.
+`workshop-linux-x64-7166bb68b`. Set `asset_dir` to the directory that holds it.
 Assembly needs networking disabled, so fetch and build in two steps.
 The fetch step checks the source bundle and fetches the pinned pnpm, the locked
 dependencies, and the runtime tarballs from npm. It skips the published Lavish package.
 The retained pnpm index restores the exact store inventory.
 
 ```bash
-docker run "${docker_options[@]}" -v "$work:/out" "$image" \
+asset_dir=/path/to/downloads
+fetch_dir=$(mktemp -d)
+release_dir=$(mktemp -d)
+docker run "${docker_options[@]}" -v "$asset_dir:/asset:ro" -v "$fetch_dir:/out" "$image" \
   python3 -I /builds/tools/workshop-release /pstack /out/inputs \
-  --source /out/workshop-source-linux-x64-952b8086.tar.gz --fetch
-docker run "${docker_options[@]}" --network none -v "$work/inputs:/inputs:ro" -v "$work:/out" "$image" \
+  --source /asset/workshop-source-linux-x64-952b8086.tar.gz --fetch
+docker run "${docker_options[@]}" --network none -v "$fetch_dir/inputs:/inputs:ro" -v "$release_dir:/out" "$image" \
   python3 -I /builds/tools/workshop-release /pstack /out/release --inputs /inputs
 ```
 
@@ -49,16 +53,23 @@ and packages the runtime.
 For the first release, set `inputs` to a directory with `source/` and `reference/`.
 Keep `source/source.tgz`, `source/pnpm-11.1.1.tgz`, `source/store.json`, and `source/store/`
 from the original Linux staging. Keep the digest-named runtime tarballs under `reference/`.
-Exclude the published editor. Run the second command above with `inputs` mounted at `/inputs`.
+Exclude the published editor.
+
+```bash
+inputs=/path/to/inputs
+release_dir=$(mktemp -d)
+docker run "${docker_options[@]}" --network none -v "$inputs:/inputs:ro" -v "$release_dir:/out" "$image" \
+  python3 -I /builds/tools/workshop-release /pstack /out/release --inputs /inputs
+```
 
 ## Verify and distribute
 
 Stop on a nonzero exit or a missing file. The builder leaves existing destinations intact.
-Check the tag, source revision, asset sizes, and SHA-256 values in `release/release.json`.
+Check the tag, source revision, asset sizes, and SHA-256 values in `$release_dir/release/release.json`.
 Reject any digest mismatch or missing checksum output.
 
 ```bash
-shasum -a 256 "$work"/release/*.tar.gz
+shasum -a 256 "$release_dir"/release/*.tar.gz
 ```
 
 - `pstack-workshop-linux-x64.tar.gz` must match `6a6b8899a7934cdbe0993592f4de3269583d7b036a6808f9670a70dd59fafdd5`.

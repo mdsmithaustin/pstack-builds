@@ -124,3 +124,24 @@ class WorkshopRelease(unittest.TestCase):
             self.assertEqual((build["toolchain"]["os"], build["toolchain"]["arch"]), ("linux", "x64"))
             self.assertEqual(build["os_baseline"], "Ubuntu 24.04.5 LTS")
             self.assertNotIn("host", build)
+
+    def test_fetch_requires_a_source_bundle_on_any_platform(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = "import runpy, sys; sys.platform = 'sunos5'; sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
+            result = subprocess.run([sys.executable, "-I", "-c", run, CLI, directory, Path(directory) / "out",
+                                     "--inputs", directory, "--fetch"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("--fetch requires --source", result.stderr)
+
+    @unittest.skipUnless(os.getenv("PSTACK_LINUX_RELEASE_INPUTS"), "requires Ubuntu x86-64 without network and staged inputs")
+    def test_linux_release_ignores_the_caller_git_environment(self):
+        """LW-1 "Agreed. Proceed on autopilot with Linux Workshop through pstack-builds." """
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "release"
+            index = Path(directory) / "unrelated-index"
+            index.write_bytes(b"")
+            subprocess.run([sys.executable, "-I", CLI, os.environ["PSTACK_REPO"], output,
+                            "--inputs", os.environ["PSTACK_LINUX_RELEASE_INPUTS"]],
+                           check=True, env={**os.environ, "GIT_INDEX_FILE": str(index)})
+            self.assertEqual(hashlib.sha256((output / "pstack-workshop-linux-x64.tar.gz").read_bytes()).hexdigest(),
+                             LINUX_RUNTIME)

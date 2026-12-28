@@ -77,7 +77,7 @@ def fetch_inputs(recipe, bundle, work, env, folder, store_digest):
     return source, reference
 
 
-def package_linux(checkout, source, reference, store_digest, runtime, root):
+def package_linux(store_digest, checkout, source, reference, runtime, root):
     import package_workshop
     import rebuild_workshop as recipe
     import trial_workshop
@@ -131,7 +131,10 @@ def release(args, target, work, output):
     runtime = output / target["runtime"]
     if sys.platform == "linux":
         previous = os.umask(0o077)
-        package_linux(checkout, source, reference, target["store"], runtime, work / "build")
+        recipe.run(checkout / "tools", env, sys.executable, "-EB", "-c",
+                   "import runpy, sys; from pathlib import Path; "
+                   "runpy.run_path(sys.argv[1])['package_linux'](sys.argv[2], *map(Path, sys.argv[3:]))",
+                   __file__, target["store"], checkout, source, reference, runtime, work / "build")
         os.umask(previous)
     else:
         recipe.run(checkout, env, sys.executable, "-EB", "tools/package_workshop.py", source,
@@ -160,11 +163,11 @@ if __name__ == "__main__":
     inputs.add_argument("--inputs", type=Path)
     parser.add_argument("--fetch", action="store_true", help="only fetch --source inputs for an offline --inputs build")
     args = parser.parse_args()
+    if args.fetch and not args.source:
+        parser.error("--fetch requires --source")
     target = TARGETS.get((sys.platform, platform.machine()))
     if not target:
         parser.error("Use native Python on Apple silicon or Ubuntu x86-64")
-    if args.fetch and not args.source:
-        parser.error("--fetch requires --source")
     if sys.platform == "linux" and args.source and not args.fetch:
         parser.error("On Linux, fetch with --source --fetch, then build with --inputs and networking disabled")
     if args.output.exists() or args.output.is_symlink():
