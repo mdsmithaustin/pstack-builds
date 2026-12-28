@@ -40,9 +40,15 @@ class GatekeeperRelease(unittest.TestCase):
             toml.mkdir(parents=True)
             (toml / "COPYING").write_text("toml mit\n")
             (toml / "README.md").write_text("not a license\n")
-            modules = [["github.com/BurntSushi/toml", "v1.0.0"]]
+            sqlite = root / "cache/modernc.org/sqlite@v1.48.1"
+            sqlite.mkdir(parents=True)
+            (sqlite / "LICENSE").write_text("sqlite bsd\n")
+            (sqlite / "SQLITE-LICENSE").write_text("sqlite public domain\n")
+            (sqlite / "CONTRIBUTORS").write_text("not a license\n")
+            modules = [["github.com/BurntSushi/toml", "v1.0.0"], ["modernc.org/sqlite", "v1.48.1"]]
             text = self.tool["notices"](root / "LICENSE", root / "go", modules, root / "cache")
-            for expected in ("upstream mit", "go bsd", "github.com/BurntSushi/toml v1.0.0 COPYING\n\ntoml mit"):
+            for expected in ("upstream mit", "go bsd", "github.com/BurntSushi/toml v1.0.0 COPYING\n\ntoml mit",
+                             "modernc.org/sqlite v1.48.1 SQLITE-LICENSE\n\nsqlite public domain"):
                 self.assertIn(expected, text)
             self.assertNotIn("not a license", text)
             (toml / "COPYING").unlink()
@@ -84,7 +90,7 @@ class GatekeeperRelease(unittest.TestCase):
             self.assertEqual(report["build_key"], "f7a0022e15820ca6aa090d15")
             for name, digest in {
                 "pstack-gatekeeper-darwin-arm64": "0708c8dcab2b25ab116d14100867db6736a34fa8caedbacab190f1761a0a311c",
-                "pstack-gatekeeper-notices.txt": "ecc47dc83c6301fb687785f70c0e74626a67763c224760556ca4cd63a1d65296",
+                "pstack-gatekeeper-notices.txt": "7110e7768fa795707e6b731359d1835aad930ea9ffeb1d851efed75c61d5332c",
                 "no-mistakes-91d52d7b.tar.gz": "b7c7215c84ec4c57c25b4d660bc11a8808eacebd85b8268a505116203894611d",
             }.items():
                 asset = output / name

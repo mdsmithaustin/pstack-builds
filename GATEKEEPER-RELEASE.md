@@ -48,9 +48,12 @@ shasum -a 256 "$output"/pstack-gatekeeper-* "$output"/no-mistakes-*
 ```
 
 - `pstack-gatekeeper-darwin-arm64` must match `0708c8dcab2b25ab116d14100867db6736a34fa8caedbacab190f1761a0a311c`.
-- `pstack-gatekeeper-notices.txt` must match `ecc47dc83c6301fb687785f70c0e74626a67763c224760556ca4cd63a1d65296`.
+- `pstack-gatekeeper-notices.txt` must match `7110e7768fa795707e6b731359d1835aad930ea9ffeb1d851efed75c61d5332c`.
   It holds the NoMistakes MIT license, the Go license, and the license files
-  of every module linked into the binary.
+  at the root of every module linked into the binary. A root file counts when its name
+  is `LICENSE`, `LICENCE`, `COPYING`, or `NOTICE` in any case, optionally with a prefix
+  ending in `-` or `_`, as in `SQLITE-LICENSE`, or a suffix starting with `.` or `-`,
+  as in `LICENSE.txt`. License files in module subdirectories are not collected.
 - `no-mistakes-91d52d7b.tar.gz` must match `b7c7215c84ec4c57c25b4d660bc11a8808eacebd85b8268a505116203894611d`.
   Retain this builder input separately from the binary. It is the original
   upstream source archive with its MIT license.

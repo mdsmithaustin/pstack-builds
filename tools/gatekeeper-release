@@ -20,11 +20,11 @@ KEY = "f7a0022e15820ca6aa090d15"
 BINARY = "pstack-gatekeeper-darwin-arm64"
 SHA256 = "0708c8dcab2b25ab116d14100867db6736a34fa8caedbacab190f1761a0a311c"
 NOTICES = "pstack-gatekeeper-notices.txt"
-NOTICES_SHA256 = "ecc47dc83c6301fb687785f70c0e74626a67763c224760556ca4cd63a1d65296"
+NOTICES_SHA256 = "7110e7768fa795707e6b731359d1835aad930ea9ffeb1d851efed75c61d5332c"
 GO = "go1.25.0"
 PROXY = "https://proxy.golang.org"
 WRAPPER = "skills/poteto-mode/scripts/no-mistakes.py"
-LICENSE_NAME = re.compile(r"(licen[cs]e|copying|notice)([.-].*)?", re.IGNORECASE)
+LICENSE_NAME = re.compile(r"([^.]+[-_])?(licen[cs]e|copying|notice)([.-].*)?", re.IGNORECASE)
 PREPARE = "import runpy, sys; from pathlib import Path; print(runpy.run_path(sys.argv[1])['prepare'](Path(sys.argv[2])))"
 
 
