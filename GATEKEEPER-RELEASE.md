@@ -1,12 +1,21 @@
-# Build the Gatekeeper release for Apple silicon
+# Build the Gatekeeper release
 
-Use a trusted PStack Builds checkout on macOS with native Python 3.12 or later,
-Go 1.25.0 for darwin/arm64, Git, and the Xcode command line tools.
+One builder produces the Gatekeeper release for the machine it runs on.
+
+| Machine | Go 1.25.0 | cgo | Release tag | Build key |
+| --- | --- | --- | --- | --- |
+| Apple silicon Mac | darwin/arm64 | on | `gatekeeper-macos-arm64-f640bc52f` | `f7a0022e15820ca6aa090d15` |
+| Linux x86-64 | linux/amd64 | off | `gatekeeper-v0.1.0-linux-amd64` | `4f75e91a893e1cd2e907b240` |
+
+Use a trusted PStack Builds checkout with native Python 3.12 or later, Git, and the Go toolchain
+in the table first on `PATH`. The Mac build also needs the Xcode command line tools.
 Keep production credentials off the builder.
-Set `pstack` to a local clone of [PStack](https://github.com/mdsmithaustin/pstack)
-that contains commit `f640bc52f3cbae02c189fe15e5dcdd5757a66551`.
-The builder checks out that commit in a temporary clone and builds with its
-Gatekeeper wrapper in a disposable home, cache, and Go module cache.
+
+The builder needs no PStack checkout. It owns the Gatekeeper patch in
+[`tools/gatekeeper/anyharness.patch`](tools/gatekeeper/anyharness.patch), copied unchanged from PStack commit
+`f640bc52f3cbae02c189fe15e5dcdd5757a66551` with its Go tests. The upstream MIT license sits beside it.
+The Mac tag and the `pstack` field in its `release.json` keep naming that commit, because the release is already published.
+The Linux tag is a Gatekeeper version. It does not change when PStack skills change.
 
 ## Rebuild from the source asset
 
@@ -15,41 +24,79 @@ Download `no-mistakes-91d52d7b.tar.gz` from the PStack Builds release
 Choose a new output directory under an existing parent.
 
 ```sh
-output="$PWD/gatekeeper-macos-arm64-f640bc52f"
-python3 -I tools/gatekeeper-release "$pstack" "$output" --source "$source"
+output="$PWD/gatekeeper-release"
+python3 -I tools/gatekeeper-release "$output" --source "$source"
 ```
 
 The builder checks the source digest before unpacking it.
 Go fetches the locked modules from `proxy.golang.org` only and checks them against `go.sum`.
 It never downloads NoMistakes and disables the checksum database and version control fetches.
-The wrapper applies the PStack patch, runs the `TestPstack` tests in eight packages,
-and builds the binary with cgo enabled.
+The builder applies the patch, runs the `TestPstack` tests in eight packages,
+and builds the binary in a disposable home, cache, and Go module cache.
+It stamps the build key from the table into the binary.
+
+An earlier command line put a PStack checkout path before the output path.
+The builder still accepts that argument and ignores it.
 
 ## Build offline from a local module proxy
 
 Set `proxy` to a retained Go module proxy directory for the same source.
-Use the same `pstack` and `source` variables and a fresh `output` path.
+Use the same `source` variable and a fresh `output` path.
 
 ```sh
-python3 -I tools/gatekeeper-release "$pstack" "$output" --source "$source" --proxy "$proxy"
+python3 -I tools/gatekeeper-release "$output" --source "$source" --proxy "$proxy"
 ```
 
 Go then reads modules only from that directory.
 
+## Build Linux in the retained image
+
+Use the [retained Linux build image](ENVIRONMENT.md) and `go1.25.0.linux-amd64.tar.gz`, which must match
+`2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613`.
+After the offline check, set `image` to the `image` ID in the retained `receipt.json`.
+Set `go` to the toolchain archive and `scratch` to a new empty directory.
+Mount the checkout and the inputs read-only, and give the container no network and no Docker socket.
+
+```sh
+docker run --rm --platform linux/amd64 --network none \
+  -v "$PWD":/producer:ro -v "$source":/inputs/no-mistakes-91d52d7b.tar.gz:ro \
+  -v "$proxy":/inputs/proxy:ro -v "$go":/inputs/go1.25.0.linux-amd64.tar.gz:ro \
+  -v "$scratch":/scratch "$image" sh -ec '
+    echo "2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613  /inputs/go1.25.0.linux-amd64.tar.gz" | sha256sum -c -
+    mkdir /tmp/tool
+    tar -xzf /inputs/go1.25.0.linux-amd64.tar.gz -C /tmp/tool
+    PATH=/tmp/tool/go/bin:$PATH python3 -I /producer/tools/gatekeeper-release \
+      /scratch/gatekeeper-v0.1.0-linux-amd64 --source /inputs/no-mistakes-91d52d7b.tar.gz --proxy /inputs/proxy'
+```
+
+For the checks below, set `output="$scratch/gatekeeper-v0.1.0-linux-amd64"`.
+
 ## Verify and distribute
 
 Stop on a nonzero exit or a missing file. The builder leaves existing destinations intact.
-Check the tag, PStack revision, build key `f7a0022e15820ca6aa090d15`, asset sizes,
-and SHA-256 values in `$output/release.json`.
-Reject any digest mismatch or missing checksum output.
+It stops unless the binary and the notices match the digests below.
+Check the tag, build key, asset sizes, and SHA-256 values in `$output/release.json`.
+The Mac file also names the PStack revision.
+Reject any digest mismatch or missing checksum output. On Linux you can use `sha256sum` in place of `shasum -a 256`.
 
 ```sh
 shasum -a 256 "$output"/pstack-gatekeeper-* "$output"/no-mistakes-*
 ```
 
+On the Mac:
+
 - `pstack-gatekeeper-darwin-arm64` must match `0708c8dcab2b25ab116d14100867db6736a34fa8caedbacab190f1761a0a311c`.
 - `pstack-gatekeeper-notices.txt` must match `7110e7768fa795707e6b731359d1835aad930ea9ffeb1d851efed75c61d5332c`.
-  It holds the NoMistakes MIT license, the Go license, and the license files
+
+On Linux:
+
+- `pstack-gatekeeper-linux-amd64` must match `e9041610f8d23a351fc2618f2a7af078c9490bc40c5274caaffb17494dd5b5c9`.
+  It is statically linked.
+- `pstack-gatekeeper-notices.txt` must match `c217041ae6380b469597effe8d641b1d9149c698d6e00884fcc7d726345bbc8e`.
+
+On both:
+
+- The notices hold the NoMistakes MIT license, the Go license, and the license files
   at the root of every module linked into the binary. A root file counts when its name
   is `LICENSE`, `LICENCE`, `COPYING`, or `NOTICE` in any case, optionally with a prefix
   ending in `-` or `_`, as in `SQLITE-LICENSE`, or a suffix starting with `.` or `-`,
@@ -65,10 +112,13 @@ or publication.
 
 ## Run the release test
 
-Set `PSTACK_REPO` and `PSTACK_GATEKEEPER_SOURCE` to the same paths.
+Set `PSTACK_GATEKEEPER_SOURCE` to the same path.
 Add `PSTACK_GATEKEEPER_PROXY` to test the offline build.
 Require a nonempty run with `OK`, exit zero, and no skips.
 
 ```sh
-PSTACK_REPO="$pstack" PSTACK_GATEKEEPER_SOURCE="$source" python3 -B -m unittest discover -s tests -p test_gatekeeper_release.py -v
+PSTACK_GATEKEEPER_SOURCE="$source" python3 -B -m unittest discover -s tests -p test_gatekeeper_engine.py -v
 ```
+
+To check the earlier command line on the Mac, repeat the command with `-p test_gatekeeper_release.py`.
+The test uses a placeholder checkout path when you omit `PSTACK_REPO`. Linux skips this Mac-only test.

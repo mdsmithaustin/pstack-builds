@@ -78,12 +78,13 @@ class GatekeeperRelease(unittest.TestCase):
             self.assertFalse((root / "release").exists())
         self.assertFalse(any(sys.executable in map(str, command) for command in calls))
 
-    @unittest.skipUnless(os.getenv("PSTACK_GATEKEEPER_SOURCE"), "requires Apple silicon, Go 1.25.0 and the source")
+    @unittest.skipUnless(sys.platform == "darwin" and os.getenv("PSTACK_GATEKEEPER_SOURCE"),
+                         "requires Apple silicon, Go 1.25.0 and the source")
     def test_release(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "release"
             proxy = ["--proxy", os.environ["PSTACK_GATEKEEPER_PROXY"]] if os.getenv("PSTACK_GATEKEEPER_PROXY") else []
-            subprocess.run([sys.executable, "-I", CLI, os.environ["PSTACK_REPO"], output,
+            subprocess.run([sys.executable, "-I", CLI, os.environ.get("PSTACK_REPO", "unused-checkout"), output,
                             "--source", os.environ["PSTACK_GATEKEEPER_SOURCE"], *proxy], check=True)
             report = json.loads((output / "release.json").read_bytes())
             self.assertEqual(report["tag"], "gatekeeper-macos-arm64-f640bc52f")
