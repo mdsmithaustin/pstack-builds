@@ -17,3 +17,23 @@ jobs:
           set -o pipefail
           python3 -B -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/recovery-tests.log"
           grep -Eq '^Ran [1-9][0-9]* tests? in ' "$RUNNER_TEMP/recovery-tests.log"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "26.13.1"
+          package-manager-cache: false
+      - name: Test the Workshop rebuild recipe
+        shell: bash
+        run: |
+          python3 -B -m unittest discover -s tools -p test_rebuild_workshop.py 2>&1 | tee "$RUNNER_TEMP/rebuild-tests.log"
+          grep -Eq '^Ran [1-9][0-9]* tests? in ' "$RUNNER_TEMP/rebuild-tests.log"
+      - name: Test Workshop with TLC and Java 25
+        shell: bash
+        run: |
+          export XDG_CACHE_HOME="$RUNNER_TEMP/workshop-cache"
+          export TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar"
+          export JAVA="${JAVA_HOME_25_X64:?}/bin/java"
+          curl -fsSL -o "$TLA2TOOLS" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $TLA2TOOLS" | sha256sum -c -
+          node workshop/workshop.mjs prepare
+          bash tests/workshop/journeys/gate.sh
+          npm --prefix tests/workshop test
