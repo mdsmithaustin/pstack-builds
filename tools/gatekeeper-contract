@@ -1,0 +1,65 @@
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import tempfile
+
+release = runpy.run_path(str(Path(__file__).with_name("gatekeeper-release")))
+VERSION = "0.1.0"
+UNAME = {("darwin", "arm64"): "Darwin arm64", ("linux", "amd64"): "Linux x86_64"}
+
+
+def source_key(platform):
+    pin = f"{UNAME[platform]} {release['SOURCE_SHA256']}".encode()
+    return hashlib.sha256(pin + release["PATCH"].read_bytes()).hexdigest()[:24]
+
+
+def manifest():
+    return {
+        "schema": 1, "version": VERSION, "go": release["GO"].removeprefix("go"), "revision": release["REVISION"],
+        "source": {"name": release["SOURCE"], "sha256": release["SOURCE_SHA256"]},
+        "patch": {"name": release["PATCH"].name, "sha256": release["sha256"](release["PATCH"])},
+        "targets": {
+            "-".join(platform): {
+                "key": target["key"], "source_key": source_key(platform),
+                "binary": {"name": target["binary"], "sha256": target["sha256"]},
+                "notices": {"name": f"{target['binary']}-notices.txt", "sha256": target["notices_sha256"]},
+            } for platform, target in release["TARGETS"].items()
+        },
+    }
+
+
+def copy(source, output, expected):
+    shutil.copyfile(source, output)
+    release["require_sha256"](output, expected)
+
+
+def assemble(inputs, output):
+    contract = manifest()
+    copy(inputs["darwin-arm64"] / release["SOURCE"], output / release["SOURCE"], release["SOURCE_SHA256"])
+    shutil.copyfile(release["PATCH"], output / release["PATCH"].name)
+    for name, target in contract["targets"].items():
+        binary = output / target["binary"]["name"]
+        copy(inputs[name] / binary.name, binary, target["binary"]["sha256"])
+        binary.chmod(0o755)
+        copy(inputs[name] / release["NOTICES"], output / target["notices"]["name"], target["notices"]["sha256"])
+    (output / "gatekeeper.json").write_text(json.dumps(contract, indent=2, sort_keys=True) + "\n")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=f"Assemble the Gatekeeper {VERSION} contract from built releases.")
+    parser.add_argument("output", type=Path)
+    for platform in release["TARGETS"]:
+        parser.add_argument("--" + "-".join(platform), type=Path, required=True, help="verified release directory")
+    args = parser.parse_args()
+    if args.output.exists() or args.output.is_symlink():
+        parser.error("Use a fresh output directory")
+    os.umask(0o022)
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
+        output = Path(stage).resolve() / "contract"
+        output.mkdir(mode=0o700)
+        assemble({"-".join(platform): getattr(args, "_".join(platform)) for platform in release["TARGETS"]}, output)
+        release["rename_exclusive"](output, args.output)

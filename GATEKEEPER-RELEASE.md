@@ -110,6 +110,36 @@ under the tag in `release.json`. Check the downloaded assets against the same di
 Distribute the binary with its notices. Obtain maintainer approval before production signing
 or publication.
 
+## Assemble the versioned contract
+
+The contract release `gatekeeper-v0.1.0` gives consumers both binaries, their notices, the source archive,
+and the patch under one version. It never rebuilds the engine and needs no PStack checkout.
+Set `mac` and `linux` to the verified release directories from the steps above, or to the assets
+downloaded from their published releases. Choose a new output directory under an existing parent.
+
+```sh
+contract="$PWD/gatekeeper-v0.1.0"
+python3 -I tools/gatekeeper-contract "$contract" --darwin-arm64 "$mac" --linux-amd64 "$linux"
+```
+
+The command copies the source archive from the Mac release, the patch from this checkout,
+and each binary with its `pstack-gatekeeper-notices.txt`, renamed to `<binary>-notices.txt`.
+It stops unless every copy matches the digests in `tools/gatekeeper-release` and
+leaves existing destinations intact. It writes `gatekeeper.json` with schema 1, version `0.1.0`,
+Go `1.25.0`, the upstream revision, and the name and SHA-256 of every asset.
+Each target also records `key`, the build key stamped into its binary, and `source_key`,
+the key that a PStack source build of the same source and patch produces on that platform.
+
+Check the contract with the release test:
+
+```sh
+PSTACK_GATEKEEPER_MAC_RELEASE="$mac" PSTACK_GATEKEEPER_LINUX_RELEASE="$linux" \
+  python3 -B -m unittest discover -s tests -p test_gatekeeper_contract.py -v
+```
+
+Require five tests with `OK` and no skips. Stage the seven files in a draft prerelease under
+`gatekeeper-v0.1.0` and keep the earlier tags. Obtain maintainer approval before publication.
+
 ## Run the release test
 
 Set `PSTACK_GATEKEEPER_SOURCE` to the same path.

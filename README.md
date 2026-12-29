@@ -10,7 +10,8 @@ The [Workshop skill](https://github.com/mdsmithaustin/pstack/tree/main/skills/wo
 
 [Build the Workshop release for Ubuntu x86-64](WORKSHOP-LINUX-RELEASE.md) from retained source.
 
-[Build the Gatekeeper release for Apple silicon or Linux x86-64](GATEKEEPER-RELEASE.md) from retained source.
+[Build the Gatekeeper release for Apple silicon or Linux x86-64](GATEKEEPER-RELEASE.md) from retained source
+and [assemble its versioned contract](GATEKEEPER-RELEASE.md#assemble-the-versioned-contract).
 
 [Stage both source histories](COLLECT.md) and [rehearse a source restore](DRILL.md) with a temporary test key.
 
