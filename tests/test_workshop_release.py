@@ -12,7 +12,7 @@ import types
 import unittest
 
 CLI = Path(__file__).resolve().parents[1] / "tools/workshop-release"
-LINUX_RUNTIME = "6a6b8899a7934cdbe0993592f4de3269583d7b036a6808f9670a70dd59fafdd5"
+LINUX_RUNTIME = "d66c80bbea99e4ff502f2e6d11b45a82fc63a78ff0ade7396d17ce987d35d3b1"
 
 
 class WorkshopRelease(unittest.TestCase):
@@ -39,12 +39,14 @@ class WorkshopRelease(unittest.TestCase):
     def test_release_from_staging(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "release"
-            subprocess.run([sys.executable, "-I", CLI, os.environ["PSTACK_REPO"], output,
+            subprocess.run([sys.executable, "-I", CLI, CLI.parents[1], output,
                             "--inputs", os.environ["PSTACK_RELEASE_INPUTS"]], check=True)
             report = json.loads((output / "release.json").read_bytes())
-            self.assertEqual(report["tag"], "workshop-macos-arm64-f031207a2")
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=CLI.parents[1], text=True).strip()
+            self.assertEqual(report["builds"], revision)
+            self.assertEqual(report["tag"], "workshop-macos-arm64-" + revision[:9])
             for name, digest in {
-                "pstack-workshop-darwin-arm64.tar.gz": "998d3ecdf765a96a827eea347281b393c8c961abcbbb672cb77b53c6d454bfc6",
+                "pstack-workshop-darwin-arm64.tar.gz": "03665a354a8ce880deec7a5a7de17984e57214f1e1c3ea7135265d3785394b48",
                 "workshop-source-952b8086.tar.gz": "c744cfc803aa174103081d4c048d04fda92a8add3207517d5fcf78ff3ef9fab9",
             }.items():
                 asset = output / name
@@ -104,11 +106,12 @@ class WorkshopRelease(unittest.TestCase):
         """LW-1 "Agreed. Proceed on autopilot with Linux Workshop through pstack-builds." """
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "release"
-            subprocess.run([sys.executable, "-I", CLI, os.environ["PSTACK_REPO"], output,
+            subprocess.run([sys.executable, "-I", CLI, CLI.parents[1], output,
                             "--inputs", os.environ["PSTACK_LINUX_RELEASE_INPUTS"]], check=True)
             report = json.loads((output / "release.json").read_bytes())
-            self.assertEqual(report["tag"], "workshop-linux-x64-7166bb68b")
-            self.assertEqual(report["pstack"], "7166bb68beecfa5d56f39b899c5ba02e72d953a1")
+            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=CLI.parents[1], text=True).strip()
+            self.assertEqual(report["builds"], revision)
+            self.assertEqual(report["tag"], "workshop-linux-x64-" + revision[:9])
             for name, digest in {
                 "pstack-workshop-linux-x64.tar.gz": LINUX_RUNTIME,
                 "workshop-source-linux-x64-952b8086.tar.gz": "078a2da07bc02f659d235348be00dfb50a24abb8ce2906949ce051366b5f480a",
@@ -140,7 +143,7 @@ class WorkshopRelease(unittest.TestCase):
             output = Path(directory) / "release"
             index = Path(directory) / "unrelated-index"
             index.write_bytes(b"")
-            subprocess.run([sys.executable, "-I", CLI, os.environ["PSTACK_REPO"], output,
+            subprocess.run([sys.executable, "-I", CLI, CLI.parents[1], output,
                             "--inputs", os.environ["PSTACK_LINUX_RELEASE_INPUTS"]],
                            check=True, env={**os.environ, "GIT_INDEX_FILE": str(index)})
             self.assertEqual(hashlib.sha256((output / "pstack-workshop-linux-x64.tar.gz").read_bytes()).hexdigest(),

@@ -14,17 +14,17 @@ import tempfile
 
 TARGETS = {
     ("darwin", "arm64"): dict(
-        pstack="f031207a2280ec5307cad8cf7316e2abd5e35922", tag="workshop-macos-arm64-f031207a2",
+        prefix="workshop-macos-arm64",
         runtime="pstack-workshop-darwin-arm64.tar.gz",
-        sha256="998d3ecdf765a96a827eea347281b393c8c961abcbbb672cb77b53c6d454bfc6",
+        sha256="03665a354a8ce880deec7a5a7de17984e57214f1e1c3ea7135265d3785394b48",
         source="workshop-source-952b8086.tar.gz",
         bundle_sha256="c744cfc803aa174103081d4c048d04fda92a8add3207517d5fcf78ff3ef9fab9",
         store="e91a977ac1834bafc365640d2fc72ab0e8f116187226cf28e1cc936a6f106d66",
     ),
     ("linux", "x86_64"): dict(
-        pstack="7166bb68beecfa5d56f39b899c5ba02e72d953a1", tag="workshop-linux-x64-7166bb68b",
+        prefix="workshop-linux-x64",
         runtime="pstack-workshop-linux-x64.tar.gz",
-        sha256="6a6b8899a7934cdbe0993592f4de3269583d7b036a6808f9670a70dd59fafdd5",
+        sha256="d66c80bbea99e4ff502f2e6d11b45a82fc63a78ff0ade7396d17ce987d35d3b1",
         source="workshop-source-linux-x64-952b8086.tar.gz",
         bundle_sha256="078a2da07bc02f659d235348be00dfb50a24abb8ce2906949ce051366b5f480a",
         store="12bf68297b4b99bbf6fc86f2d70fa5e250c3ca4c5bac3d6ad89f9fc5eba047cd",
@@ -68,7 +68,7 @@ def fetch_inputs(recipe, bundle, work, env, folder, store_digest):
 
     def fetch(item):
         filename, (url, integrity) = item
-        if url != f"{recipe.REGISTRY}/lavish-axi/-/{recipe.LAVISH}":
+        if not url.endswith("/" + recipe.LAVISH):
             recipe.download(work, env, url, reference / filename)
             recipe.verify_integrity(reference / filename, integrity)
 
@@ -97,14 +97,15 @@ def package_linux(store_digest, checkout, source, reference, runtime, root):
 
 
 def release(args, target, work, output):
-    checkout = work / "pstack"
+    checkout = work / "builds"
     node = shutil.which("node")
     if not node:
         raise SystemExit("Install native Node 26.13.1")
     env = dict(HOME=str(work), TMPDIR=str(work), PATH=f"{Path(node).resolve().parent}:/usr/bin:/bin")
-    subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", args.pstack.resolve(), checkout],
+    subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", args.builds.resolve(), checkout],
                    check=True, env=env)
-    subprocess.run(["git", "checkout", "--quiet", "--detach", target["pstack"]], cwd=checkout, check=True, env=env)
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, env=env, text=True).strip()
+    subprocess.run(["git", "checkout", "--quiet", "--detach", revision], cwd=checkout, check=True, env=env)
     sys.path.insert(0, str(checkout / "tools"))
     import rebuild_workshop as recipe
 
@@ -146,7 +147,7 @@ def release(args, target, work, output):
             if not archive.extractfile("pstack-workshop/" + name).read().strip():
                 raise ValueError(f"Empty notice: {name}")
     recipe.write_json(output / "release.json", {
-        "tag": target["tag"], "pstack": target["pstack"], "revision": recipe.REVISION,
+        "tag": f"{target['prefix']}-{revision[:9]}", "builds": revision, "revision": recipe.REVISION,
         "source_sha256": recipe.SOURCE_SHA256,
         "assets": {target["runtime"]: {"sha256": target["sha256"], "bytes": runtime.stat().st_size},
                    target["source"]: {"sha256": target["bundle_sha256"], "bytes": bundle.stat().st_size}},
@@ -156,7 +157,7 @@ def release(args, target, work, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Build the pinned Workshop release for Apple silicon or Ubuntu x86-64.")
-    parser.add_argument("pstack", type=Path)
+    parser.add_argument("builds", type=Path)
     parser.add_argument("output", type=Path)
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--source", type=Path)
@@ -174,6 +175,6 @@ if __name__ == "__main__":
         parser.error("Use a fresh output directory")
     os.umask(0o022)
     with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
-        output = Path(stage).resolve() / target["tag"]
+        output = Path(stage).resolve() / "release"
         output.mkdir(mode=0o700)
         release(args, target, Path(scratch).resolve(), output)

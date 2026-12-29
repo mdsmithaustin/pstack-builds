@@ -1,5 +1,10 @@
 # pstack-builds
-Release tooling for PStack Gatekeeper and PStack Workshop.
+This repository holds the Workshop application and the release tools for Workshop and Gatekeeper.
+The [Workshop skill](https://github.com/mdsmithaustin/pstack/tree/main/skills/workshop) runs the prepared application.
+
+[Run Workshop from source and test the application](tests/workshop/README.md).
+
+[Rebuild the editor and test the recipe](tools/rebuild_workshop.md).
 
 [Build the Workshop release for Apple silicon](WORKSHOP-RELEASE.md) from retained source.
 

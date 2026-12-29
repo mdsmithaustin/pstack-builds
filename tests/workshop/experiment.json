@@ -1,0 +1,11 @@
+{
+  "id": "RetryPreview",
+  "title": "Invitation status",
+  "hint": "Try Retry under each answer to Q1.",
+  "vars": [{"name":"attempts","value":0}],
+  "formulas": [{"name":"sent","expression":"Q1 == 1 ? attempts + 1 : 1"}],
+  "draw": ["rect(10,10,620,150,'mint')", "text(35,70,'Emails sent · ' + sent,'ink')"],
+  "sliders": [],
+  "buttons": [{"label":"Retry","enabled":"attempts < 3","changes":[{"name":"attempts","expression":"attempts + 1"}]}],
+  "output": "sent > 1 ? 'Possible duplicate' : 'Check delivery before retrying'"
+}
