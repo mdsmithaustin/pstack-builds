@@ -58,7 +58,7 @@ Set `go` to the toolchain archive and `scratch` to a new empty directory.
 Mount the checkout and the inputs read-only, and give the container no network and no Docker socket.
 
 ```sh
-docker run --rm --platform linux/amd64 --network none \
+docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)" \
   -v "$PWD":/producer:ro -v "$source":/inputs/no-mistakes-91d52d7b.tar.gz:ro \
   -v "$proxy":/inputs/proxy:ro -v "$go":/inputs/go1.25.0.linux-amd64.tar.gz:ro \
   -v "$scratch":/scratch "$image" sh -ec '
