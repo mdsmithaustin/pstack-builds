@@ -44,7 +44,8 @@ class GatekeeperContract(unittest.TestCase):
     def test_manifest_names_every_pinned_input(self):
         """Builds: "Publish the complete Gatekeeper build inputs and release metadata under one independently
         versioned contract.\""""
-        self.assertEqual(runpy.run_path(str(CLI))["manifest"](), CONTRACT)
+        tool = runpy.run_path(str(CLI))
+        self.assertEqual(tool["manifest"](tool["release"]["PATCH"].read_bytes()), CONTRACT)
 
     def test_changed_source_leaves_no_output(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -68,10 +69,52 @@ class GatekeeperContract(unittest.TestCase):
             self.assertEqual([path.name for path in output.iterdir()], ["kept"])
 
 
+class GatekeeperContractFixture(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.tool = runpy.run_path(str(CLI))
+        release = self.tool["release"]
+        self.inputs = {}
+        self.expected = {"anyharness.patch": release["PATCH"].read_bytes(), release["SOURCE"]: b"source"}
+        for name, assets in CONTRACT["targets"].items():
+            target = release["TARGETS"][tuple(name.split("-"))]
+            folder = self.root / name
+            self.inputs[name] = folder
+            folder.mkdir()
+            binary = assets["binary"]["name"]
+            notices = assets["notices"]["name"]
+            self.expected[binary] = name.encode()
+            self.expected[notices] = f"{name} licenses".encode()
+            (folder / binary).write_bytes(self.expected[binary])
+            (folder / release["NOTICES"]).write_bytes(self.expected[notices])
+            target["sha256"] = release["sha256"](folder / binary)
+            target["notices_sha256"] = release["sha256"](folder / release["NOTICES"])
+        source = self.inputs["darwin-arm64"] / release["SOURCE"]
+        source.write_bytes(self.expected[source.name])
+        release["SOURCE_SHA256"] = release["sha256"](source)
+        self.output = self.root / "output"
+        self.output.mkdir()
+
+    def test_changed_patch_is_rejected(self):
+        patch = self.root / "anyharness.patch"
+        patch.write_bytes(b"changed")
+        self.tool["release"]["PATCH"] = patch
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch: anyharness.patch"):
+            self.tool["assemble"](self.inputs, self.output)
+
+    def test_assembly_keeps_each_platforms_notices(self):
+        self.tool["assemble"](self.inputs, self.output)
+        self.assertEqual({p.name for p in self.output.iterdir()}, {*self.expected, "gatekeeper.json"})
+        for name, data in self.expected.items():
+            self.assertEqual((self.output / name).read_bytes(), data, name)
+
+
 @unittest.skipUnless(all(map(os.getenv, RELEASES)), "requires the verified Mac and Linux release directories")
 class GatekeeperContractAssets(unittest.TestCase):
     def setUp(self):
-        self.mac, self.linux = (Path(os.environ[name]) for name in RELEASES)
+        self.mac, self.linux = (Path(os.environ[name]).resolve() for name in RELEASES)
 
     def test_contract_carries_verified_assets(self):
         """Builds: "Publish the complete Gatekeeper build inputs and release metadata under one independently

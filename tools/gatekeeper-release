@@ -14,6 +14,7 @@ import tempfile
 REVISION = "91d52d7b96068808cfc2f49c872b81957028a3fc"
 SOURCE = "no-mistakes-91d52d7b.tar.gz"
 SOURCE_SHA256 = "b7c7215c84ec4c57c25b4d660bc11a8808eacebd85b8268a505116203894611d"
+PATCH_SHA256 = "e3ff70a7b2a22ed1e162ad214b686944add4f139b1e9d5ff8deb85ed21e57ccf"
 NOTICES = "pstack-gatekeeper-notices.txt"
 GO = "go1.25.0"
 PROXY = "https://proxy.golang.org"
@@ -40,8 +41,10 @@ def sha256(path):
 
 
 def require_sha256(path, expected):
-    if sha256(path) != expected:
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"SHA-256 mismatch: {path.name}")
+    return data
 
 
 def environment(work, go, proxy):
@@ -89,7 +92,8 @@ def build(archive, work, key, env):
     with tarfile.open(archive) as bundle:
         bundle.extractall(work, filter="data")
     source = work / ("no-mistakes-" + REVISION)
-    subprocess.run(["git", "apply", "--no-index", "--unidiff-zero", PATCH], cwd=source, env=env, check=True)
+    patch = require_sha256(PATCH, PATCH_SHA256)
+    subprocess.run(["git", "apply", "--no-index", "--unidiff-zero"], input=patch, cwd=source, env=env, check=True)
     tests = subprocess.run(["go", "test", "-json", "-mod=readonly", "-count=1", "-run", "^TestPstack",
                             *("./" + package for package in PACKAGES)],
                            cwd=source, env=env, text=True, stdout=subprocess.PIPE)

@@ -31,7 +31,8 @@ python3 -I tools/gatekeeper-release "$output" --source "$source"
 The builder checks the source digest before unpacking it.
 Go fetches the locked modules from `proxy.golang.org` only and checks them against `go.sum`.
 It never downloads NoMistakes and disables the checksum database and version control fetches.
-The builder applies the patch, runs the `TestPstack` tests in eight packages,
+The builder checks the patch against `PATCH_SHA256` in `tools/gatekeeper-release` before applying it.
+It runs the `TestPstack` tests in eight packages
 and builds the binary in a disposable home, cache, and Go module cache.
 It stamps the build key from the table into the binary.
 
@@ -113,9 +114,11 @@ or publication.
 ## Assemble the versioned contract
 
 The contract release `gatekeeper-v0.1.0` gives consumers both binaries, their notices, the source archive,
-and the patch under one version. It never rebuilds the engine and needs no PStack checkout.
-Set `mac` and `linux` to the verified release directories from the steps above, or to the assets
-downloaded from their published releases. Choose a new output directory under an existing parent.
+and the patch under one version. The assembler needs no PStack checkout or engine rebuild.
+
+Keep the Mac and Linux assets in separate directories. Both releases use the filename
+`pstack-gatekeeper-notices.txt`. Set `mac` and `linux` to the respective directories of verified
+build outputs or downloaded release assets. Choose a new output directory under an existing parent.
 
 ```sh
 contract="$PWD/gatekeeper-v0.1.0"
@@ -124,8 +127,10 @@ python3 -I tools/gatekeeper-contract "$contract" --darwin-arm64 "$mac" --linux-a
 
 The command copies the source archive from the Mac release, the patch from this checkout,
 and each binary with its `pstack-gatekeeper-notices.txt`, renamed to `<binary>-notices.txt`.
-It stops unless every copy matches the digests in `tools/gatekeeper-release` and
-leaves existing destinations intact. It writes `gatekeeper.json` with schema 1, version `0.1.0`,
+The assembler checks every staged asset, including the patch, against its SHA-256 digest in
+`tools/gatekeeper-release`. A mismatch stops assembly. Existing destinations stay intact.
+
+The assembler writes `gatekeeper.json` with schema 1, version `0.1.0`,
 Go `1.25.0`, the upstream revision, and the name and SHA-256 of every asset.
 Each target also records `key`, the build key stamped into its binary, and `source_key`,
 the key that a PStack source build of the same source and patch produces on that platform.
@@ -137,7 +142,7 @@ PSTACK_GATEKEEPER_MAC_RELEASE="$mac" PSTACK_GATEKEEPER_LINUX_RELEASE="$linux" \
   python3 -B -m unittest discover -s tests -p test_gatekeeper_contract.py -v
 ```
 
-Require five tests with `OK` and no skips. Stage the seven files in a draft prerelease under
+Require seven tests with `OK`, exit zero, and no skips. Stage the seven files in a draft prerelease under
 `gatekeeper-v0.1.0` and keep the earlier tags. Obtain maintainer approval before publication.
 
 ## Run the release test
