@@ -112,12 +112,13 @@ export function Writer({ value, change, mark, locked, api }) {
     const view = editor.current
     if (!view) return
     view.setProps({ editable: () => !locked })
-    if (writer.serialize(view.state.doc) !== value && !view.state.doc.eq(parse(value))) {
+    if (writer.serialize(view.state.doc) !== value) {
       const doc = parse(value)
       if (!doc) {
         toggle(true)
         return
       }
+      if (view.state.doc.eq(doc)) return
       view.updateState(EditorState.create({ doc, plugins: plugins() }))
       mark('')
     }

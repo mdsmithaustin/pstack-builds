@@ -12,7 +12,7 @@ import types
 import unittest
 
 CLI = Path(__file__).resolve().parents[1] / "tools/workshop-release"
-LINUX_RUNTIME = "d66c80bbea99e4ff502f2e6d11b45a82fc63a78ff0ade7396d17ce987d35d3b1"
+LINUX_RUNTIME = "57c31e6db4518968f6afdafa410b786e8ce4b6379524dd96c4efa2074e99ba6d"
 
 
 class WorkshopRelease(unittest.TestCase):
@@ -46,7 +46,7 @@ class WorkshopRelease(unittest.TestCase):
             self.assertEqual(report["builds"], revision)
             self.assertEqual(report["tag"], "workshop-macos-arm64-" + revision[:9])
             for name, digest in {
-                "pstack-workshop-darwin-arm64.tar.gz": "03665a354a8ce880deec7a5a7de17984e57214f1e1c3ea7135265d3785394b48",
+                "pstack-workshop-darwin-arm64.tar.gz": "f28e7888ff19fc013c4c4ca46858117205457058ec334f734a907b77b3ffbd5b",
                 "workshop-source-952b8086.tar.gz": "c744cfc803aa174103081d4c048d04fda92a8add3207517d5fcf78ff3ef9fab9",
             }.items():
                 asset = output / name

@@ -75,6 +75,15 @@ try {
   await returnedBox.fill('x'.repeat(250001))
   assert.ok(await stage.isDisabled())
   await dlg.getByRole('alert').filter({ hasText: 'Remove 1 more character' }).waitFor()
+  const linked = wording + ' [Details](https://example.org)'
+  await returnedBox.fill(linked)
+  await stage.click()
+  assert.equal(await f.getByLabel('Markdown source').inputValue(), linked)
+  await click('Discard local edits')
+  await close()
+  await click('Formatted')
+  await click('Figma exchange')
+  await dlg.getByText('Files and clipboard').click()
   await dlg
     .getByLabel('Original shared Markdown')
     .setInputFiles({ name: 'shared.md', mimeType: 'text/markdown', buffer: Buffer.from('older draft') })

@@ -48,7 +48,7 @@ Reject any digest mismatch or missing checksum output.
 shasum -a 256 "$output"/*.tar.gz
 ```
 
-- `pstack-workshop-darwin-arm64.tar.gz` must match `03665a354a8ce880deec7a5a7de17984e57214f1e1c3ea7135265d3785394b48`.
+- `pstack-workshop-darwin-arm64.tar.gz` must match `f28e7888ff19fc013c4c4ca46858117205457058ec334f734a907b77b3ffbd5b`.
   Keep the runtime intact with its licenses, notices, and editor build record.
   The included README describes the standalone private pilot sample.
 - `workshop-source-952b8086.tar.gz` must match `c744cfc803aa174103081d4c048d04fda92a8add3207517d5fcf78ff3ef9fab9`.
