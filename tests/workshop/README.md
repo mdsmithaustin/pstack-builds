@@ -2,6 +2,16 @@
 
 Use Node 22 or later and npm. Start in the PStack Builds repository root.
 
+## Update the application
+
+When you change the app or a dependency, update the corresponding SHA-256 values in
+`tools/rebuild_workshop_inputs.json`. The `workshop/` entries refer to `workshop/app/`.
+The `tests/` entries refer to the two npm files in `tests/workshop/`.
+Rebuild both release archives before changing the runtime pins.
+If the bytes change, update the digests in `tools/workshop-release`,
+`tests/test_workshop_release.py` and the [Mac](../../WORKSHOP-RELEASE.md) and [Linux](../../WORKSHOP-LINUX-RELEASE.md) guides.
+Verify both builds again before publishing.
+
 ## Prepare a test cache
 
 Use a private cache for the source build. The first preparation installs locked dependencies and builds the editor and renderer.
@@ -47,6 +57,8 @@ Add `"reviewers": ["Instructor", "Front desk"]` to the top level of a copy of th
 The grilling test exercises generated scenarios, replay against the originating example, a private evidence check and a lead handoff. Watch for a single event with `signal DIR` or read the private request with `watch DIR 90`. Check `status DIR` after a pause.
 
 ## Idea lab
+
+Run the remaining test commands from `tests/workshop`.
 
 Run `node ideas.mjs` for a headless interview with the waitlist fixture. It verifies fast local lookups, scoped alternatives, a mix of results, a prediction, a field test through reload, the Markdown record and an unsent custom answer. The temporary CLI fails if called.
 
