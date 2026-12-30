@@ -1,0 +1,219 @@
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+RELEASE = TOOLS / "gatekeeper-release"
+CONTRACT = TOOLS / "gatekeeper-contract"
+PINNED = json.loads(json.dumps(runpy.run_path(str(CONTRACT))["manifest"]((TOOLS / "gatekeeper/anyharness.patch")
+                                                                         .read_bytes())))
+PACKAGES = ["cmd/no-mistakes", "internal/git", "internal/agent", "internal/config", "internal/cli",
+            "internal/daemon", "internal/db", "internal/pipeline/steps"]
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+class NextKeys(unittest.TestCase):
+    def test_next_keys_follow_the_published_rules(self):
+        """GK-1: "I would close that gap with one targeted Builds PR that supports preparing the next release,
+        reviewing its generated metadata, and reproducing it through the normal verification process.\""""
+        tool = runpy.run_path(str(RELEASE))
+        published = tool["PATCH"].read_bytes()
+        for platform, target in tool["TARGETS"].items():
+            self.assertEqual(tool["next_target"](platform, "0.1.0", published)["key"], target["key"])
+        amended = tool["next_target"](("linux", "amd64"), "0.1.1", published + b"\n")
+        source_key = runpy.run_path(str(CONTRACT))["source_key"]
+        self.assertEqual(tool["next_target"](("darwin", "arm64"), "0.1.1", published + b"\n")["key"],
+                         source_key(("darwin", "arm64"), published + b"\n"))
+        self.assertEqual(amended["tag"], "gatekeeper-v0.1.1-linux-amd64")
+        self.assertRegex(amended["key"], "^[0-9a-f]{24}$")
+        self.assertNotEqual(amended["key"], tool["TARGETS"][("linux", "amd64")]["key"])
+        with self.assertRaisesRegex(ValueError, "Use a version such as 0.1.1"):
+            tool["next_target"](("linux", "amd64"), "0.1.1/../x", published)
+
+
+class NextBuild(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.tool = runpy.run_path(str(RELEASE))
+        tree = self.root / "tree" / ("no-mistakes-" + self.tool["REVISION"])
+        tree.mkdir(parents=True)
+        (tree / "LICENSE").write_text("upstream mit\n")
+        self.source = self.root / "source.tar.gz"
+        with tarfile.open(self.source, "w:gz") as bundle:
+            bundle.add(tree, tree.name)
+        self.tool["release"].__globals__["SOURCE_SHA256"] = sha256(self.source.read_bytes())
+        (self.root / "goroot").mkdir()
+        (self.root / "goroot/LICENSE").write_text("go bsd\n")
+        self.patch = b"amended patch\n"
+        self.stamped = []
+
+    def run_release(self, pins, name="release"):
+        def run(command, **options):
+            stdout = ""
+            if command[:2] == ["go", "env"]:
+                stdout = f"go1.25.0\nlinux\namd64\n{self.root / 'goroot'}\n"
+            elif command[:2] == ["go", "test"]:
+                stdout = "".join(json.dumps(dict(Action="pass", Test="TestPstack",
+                                                 Package="github.com/kunchenguid/no-mistakes/" + package)) + "\n"
+                                 for package in PACKAGES)
+            elif command[:2] == ["go", "build"]:
+                self.stamped.append(command[command.index("-ldflags") + 1])
+                Path(command[command.index("-o") + 1]).write_bytes(b"engine " + self.patch)
+            return subprocess.CompletedProcess(command, 0, stdout=stdout)
+
+        work, stage, output = self.root / f"{name}-work", self.root / f"{name}-stage", self.root / name
+        work.mkdir()
+        stage.mkdir()
+        args = type("Args", (), dict(source=self.source, proxy=None, output=output))
+        with patch.object(subprocess, "run", side_effect=run), patch("shutil.which", return_value="/go/bin/go"):
+            self.tool["release"](args, work, stage, pins)
+        return output
+
+    def candidate(self, platform):
+        return self.tool["next_target"](platform, "0.1.1", self.patch), self.patch
+
+    def test_candidate_build_records_digests_it_was_not_given(self):
+        """GK-1: "I would close that gap with one targeted Builds PR that supports preparing the next release,
+        reviewing its generated metadata, and reproducing it through the normal verification process.\""""
+        output = self.run_release(self.candidate)
+        key = self.tool["next_target"](("linux", "amd64"), "0.1.1", self.patch)["key"]
+        self.assertEqual(self.stamped, [f"-X github.com/kunchenguid/no-mistakes/internal/ipc.PstackBuild={key}"])
+        names = ("pstack-gatekeeper-linux-amd64", "pstack-gatekeeper-notices.txt", "no-mistakes-91d52d7b.tar.gz")
+        self.assertEqual(json.loads((output / "release.json").read_bytes()), {
+            "tag": "gatekeeper-v0.1.1-linux-amd64", "revision": self.tool["REVISION"], "build_key": key,
+            "go": "go1.25.0",
+            "assets": {name: {"sha256": sha256((output / name).read_bytes()), "bytes": (output / name).stat().st_size}
+                       for name in names},
+        })
+
+    def reviewed(self, digests, patch_bytes=None):
+        key = self.tool["next_target"](("linux", "amd64"), "0.1.1", self.patch)["key"]
+        contract = {"version": "0.1.1", "source": {"sha256": self.tool["release"].__globals__["SOURCE_SHA256"]},
+                    "patch": {"sha256": sha256(self.patch)},
+                    "targets": {"linux-amd64": {"key": key, "binary": {"sha256": digests[0]},
+                                                "notices": {"sha256": digests[1]}}}}
+        return lambda platform: self.tool["reviewed"](contract, patch_bytes or self.patch, platform)
+
+    def test_rebuild_must_match_the_reviewed_contract(self):
+        """GK-1: "I would close that gap with one targeted Builds PR that supports preparing the next release,
+        reviewing its generated metadata, and reproducing it through the normal verification process.\""""
+        first = json.loads((self.run_release(self.candidate) / "release.json").read_bytes())["assets"]
+        digests = (first["pstack-gatekeeper-linux-amd64"]["sha256"], first["pstack-gatekeeper-notices.txt"]["sha256"])
+        again = self.run_release(self.reviewed(digests), "again")
+        self.assertEqual(json.loads((again / "release.json").read_bytes())["assets"], first)
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch: pstack-gatekeeper-linux-amd64"):
+            self.run_release(self.reviewed(("0" * 64, digests[1])), "changed")
+        self.assertFalse((self.root / "changed").exists())
+        with self.assertRaisesRegex(ValueError, "Contract does not match the source, patch and version"):
+            self.run_release(self.reviewed(digests, b"other patch\n"), "other")
+        self.assertFalse((self.root / "other").exists())
+
+
+class NextContract(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.tool = runpy.run_path(str(CONTRACT))
+        release = self.tool["release"]
+        self.patch = self.root / "amended.patch"
+        self.patch.write_bytes(b"amended patch\n")
+        self.inputs = {}
+        for platform, target in release["TARGETS"].items():
+            name = "-".join(platform)
+            folder = self.inputs[name] = self.root / name
+            folder.mkdir()
+            (folder / target["binary"]).write_bytes(name.encode())
+            (folder / release["NOTICES"]).write_bytes(f"{name} licenses".encode())
+            key = release["next_target"](platform, "0.1.1", self.patch.read_bytes())["key"]
+            (folder / "release.json").write_text(json.dumps({"build_key": key}))
+        source = self.inputs["darwin-arm64"] / release["SOURCE"]
+        source.write_bytes(b"source")
+        release["SOURCE_SHA256"] = sha256(source.read_bytes())
+
+    def assemble(self, name, **mode):
+        output = self.root / name
+        output.mkdir()
+        self.tool["assemble_next"](self.inputs, output, self.patch, **mode)
+        return output
+
+    def test_candidate_contract_uses_the_schema_one_shape(self):
+        """GK-1: "I would close that gap with one targeted Builds PR that supports preparing the next release,
+        reviewing its generated metadata, and reproducing it through the normal verification process."
+        GK-2: "Prove it on both platforms without publishing an unnecessary release.\""""
+        output = self.assemble("candidate", version="0.1.1")
+        contract = json.loads((output / "gatekeeper.json").read_bytes())
+        self.assertEqual(contract.keys(), PINNED.keys())
+        self.assertEqual((contract["schema"], contract["version"], contract["go"], contract["revision"]),
+                         (1, "0.1.1", PINNED["go"], PINNED["revision"]))
+        self.assertEqual(contract["patch"], {"name": "anyharness.patch", "sha256": sha256(b"amended patch\n")})
+        self.assertEqual(contract["targets"].keys(), {"darwin-arm64", "linux-amd64"})
+        for name, target in contract["targets"].items():
+            self.assertEqual(target.keys(), PINNED["targets"][name].keys())
+            self.assertEqual(target["key"], json.loads((self.inputs[name] / "release.json").read_bytes())["build_key"])
+            self.assertEqual(target["binary"], {"name": PINNED["targets"][name]["binary"]["name"],
+                                                "sha256": sha256(name.encode())})
+            self.assertEqual(target["notices"]["sha256"], sha256(f"{name} licenses".encode()))
+            self.assertNotEqual(target["source_key"], PINNED["targets"][name]["source_key"])
+        self.assertEqual((output / "anyharness.patch").read_bytes(), b"amended patch\n")
+
+    def test_reviewed_contract_reassembles_byte_for_byte(self):
+        """GK-1: "I would close that gap with one targeted Builds PR that supports preparing the next release,
+        reviewing its generated metadata, and reproducing it through the normal verification process.\""""
+        text = (self.assemble("candidate", version="0.1.1") / "gatekeeper.json").read_text()
+        output = self.assemble("final", reviewed=json.loads(text))
+        self.assertEqual((output / "gatekeeper.json").read_text(), text)
+        self.assertEqual({path.name for path in output.iterdir()},
+                         {path.name for path in (self.root / "candidate").iterdir()})
+
+    def test_reviewed_contract_rejects_other_assets(self):
+        """GK-1: "I would close that gap with one targeted Builds PR that supports preparing the next release,
+        reviewing its generated metadata, and reproducing it through the normal verification process.\""""
+        reviewed = json.loads((self.assemble("candidate", version="0.1.1") / "gatekeeper.json").read_bytes())
+        (self.inputs["linux-amd64"] / "pstack-gatekeeper-linux-amd64").write_bytes(b"rebuilt differently")
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch: pstack-gatekeeper-linux-amd64"):
+            self.assemble("changed", reviewed=reviewed)
+        for field, value in (("version", "0.1.2"), ("schema", 2)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Contract does not match"):
+                self.assemble(f"edited-{field}", reviewed={**reviewed, field: value})
+        self.patch.write_bytes(b"another patch\n")
+        with self.assertRaisesRegex(ValueError, "Contract does not match"):
+            self.assemble("other-patch", reviewed=reviewed)
+
+    def test_candidate_refuses_builds_of_another_patch(self):
+        """GK-1: "I would close that gap with one targeted Builds PR that supports preparing the next release,
+        reviewing its generated metadata, and reproducing it through the normal verification process.\""""
+        (self.inputs["darwin-arm64"] / "release.json").write_text(json.dumps({"build_key": PINNED["targets"]
+                                                                              ["darwin-arm64"]["key"]}))
+        with self.assertRaisesRegex(ValueError, "was not built from this patch as version 0.1.1"):
+            self.assemble("candidate", version="0.1.1")
+
+
+class NextCommandLine(unittest.TestCase):
+    def test_patch_needs_a_version_or_contract(self):
+        """GK-1: "I would close that gap with one targeted Builds PR that supports preparing the next release,
+        reviewing its generated metadata, and reproducing it through the normal verification process.\""""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for tool, extra in ((RELEASE, ["--source", "unused"]),
+                                (CONTRACT, ["--darwin-arm64", "unused", "--linux-amd64", "unused"])):
+                for flags in (["--patch", "unused"], ["--version", "0.1.1"], ["--contract", "unused"],
+                              ["--patch", "unused", "--version", "0.1.1", "--contract", "unused"]):
+                    with self.subTest(tool=tool.name, flags=flags):
+                        result = subprocess.run([sys.executable, "-I", tool, root / "out", *extra, *flags],
+                                                capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 2)
+                        self.assertRegex(result.stderr, "Use --patch with --version or --contract|not allowed with")
+            self.assertEqual(list(root.iterdir()), [])

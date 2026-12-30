@@ -33,6 +33,7 @@ TARGETS = {
         sha256="e9041610f8d23a351fc2618f2a7af078c9490bc40c5274caaffb17494dd5b5c9",
         notices_sha256="c217041ae6380b469597effe8d641b1d9149c698d6e00884fcc7d726345bbc8e"),
 }
+NEXT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 LICENSE_NAME = re.compile(r"([^.]+[-_])?(licen[cs]e|copying|notice)([.-].*)?", re.IGNORECASE)
 
 
@@ -45,6 +46,28 @@ def require_sha256(path, expected):
     if hashlib.sha256(data).hexdigest() != expected:
         raise ValueError(f"SHA-256 mismatch: {path.name}")
     return data
+
+
+def pinned(platform):
+    return TARGETS[platform], require_sha256(PATCH, PATCH_SHA256)
+
+
+def next_target(platform, version, patch):
+    if not NEXT_VERSION.fullmatch(version):
+        raise ValueError(f"Use a version such as 0.1.1, not {version!r}")
+    tag = f"gatekeeper-v{version}-{'-'.join(platform)}"
+    inputs = "Darwin arm64" if platform == ("darwin", "arm64") else f"{tag} {GO} CGO_ENABLED=0"
+    key = hashlib.sha256(f"{inputs} {SOURCE_SHA256}".encode() + patch).hexdigest()[:24]
+    return dict(tag=tag, key=key, cgo=TARGETS[platform]["cgo"], binary=TARGETS[platform]["binary"])
+
+
+def reviewed(contract, patch, platform):
+    target = next_target(platform, contract["version"], patch)
+    pin = contract["targets"]["-".join(platform)]
+    if ((contract["source"]["sha256"], contract["patch"]["sha256"], pin["key"])
+            != (SOURCE_SHA256, hashlib.sha256(patch).hexdigest(), target["key"])):
+        raise ValueError("Contract does not match the source, patch and version")
+    return dict(target, sha256=pin["binary"]["sha256"], notices_sha256=pin["notices"]["sha256"]), patch
 
 
 def environment(work, go, proxy):
@@ -88,11 +111,10 @@ def notices(source_license, goroot, modules, cache):
     return "".join(f"== {title}\n\n{text.strip()}\n\n" for title, text in sections)
 
 
-def build(archive, work, key, env):
+def build(archive, work, key, env, patch):
     with tarfile.open(archive) as bundle:
         bundle.extractall(work, filter="data")
     source = work / ("no-mistakes-" + REVISION)
-    patch = require_sha256(PATCH, PATCH_SHA256)
     subprocess.run(["git", "apply", "--no-index", "--unidiff-zero"], input=patch, cwd=source, env=env, check=True)
     tests = subprocess.run(["go", "test", "-json", "-mod=readonly", "-count=1", "-run", "^TestPstack",
                             *("./" + package for package in PACKAGES)],
@@ -123,29 +145,32 @@ def rename_exclusive(staged, output):
         raise OSError(error, os.strerror(error), output)
 
 
-def release(args, work, output):
+def release(args, work, output, pins=pinned):
     go = shutil.which("go")
     if not go:
         raise SystemExit(f"Install native {GO}")
     env = environment(work, Path(go).resolve(), args.proxy)
     toolchain = subprocess.run(["go", "env", "GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOROOT"], env=env,
                                check=True, capture_output=True, text=True).stdout.splitlines()
-    target = TARGETS.get(tuple(toolchain[1:3]))
-    if toolchain[0] != GO or not target:
+    platform = tuple(toolchain[1:3])
+    if toolchain[0] != GO or platform not in TARGETS:
         raise SystemExit(f"Install native {GO} for darwin/arm64 or linux/amd64")
-    env["CGO_ENABLED"] = target["cgo"]
+    env["CGO_ENABLED"] = TARGETS[platform]["cgo"]
 
     source = output / SOURCE
     shutil.copyfile(args.source, source)
     require_sha256(source, SOURCE_SHA256)
-    tree = build(source, work, target["key"], env)
+    target, patch = pins(platform)
+    tree = build(source, work, target["key"], env, patch)
     binary = output / target["binary"]
     shutil.copyfile(work / "no-mistakes", binary)
-    require_sha256(binary, target["sha256"])
+    if "sha256" in target:
+        require_sha256(binary, target["sha256"])
     binary.chmod(0o755)
     text = notices(tree / "LICENSE", Path(toolchain[3]), bundled_modules(binary, env), Path(env["GOMODCACHE"]))
     (output / NOTICES).write_text(text)
-    require_sha256(output / NOTICES, target["notices_sha256"])
+    if "notices_sha256" in target:
+        require_sha256(output / NOTICES, target["notices_sha256"])
     provenance = {"pstack": target["pstack"]} if "pstack" in target else {}
     (output / "release.json").write_text(json.dumps({
         "tag": target["tag"], **provenance, "revision": REVISION, "build_key": target["key"], "go": GO,
@@ -161,13 +186,26 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--source", type=Path, required=True, help="raw pinned NoMistakes source archive")
     parser.add_argument("--proxy", type=Path, help="local Go module proxy directory for an offline build")
+    parser.add_argument("--patch", type=Path, help="amended patch for the next release")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--version", help="next version: build and record digests without pins")
+    mode.add_argument("--contract", type=Path, help="reviewed gatekeeper.json: stop unless the build matches it")
     args = parser.parse_args()
+    if bool(args.patch) != bool(args.version or args.contract):
+        parser.error("Use --patch with --version or --contract")
     if args.output.exists() or args.output.is_symlink():
         parser.error("Use a fresh output directory")
     if args.proxy and not args.proxy.is_dir():
         parser.error("Use an existing proxy directory")
+    pins = pinned
+    if args.version:
+        patch = args.patch.read_bytes()
+        pins = lambda platform: (next_target(platform, args.version, patch), patch)
+    elif args.contract:
+        contract, patch = json.loads(args.contract.read_bytes()), args.patch.read_bytes()
+        pins = lambda platform: reviewed(contract, patch, platform)
     os.umask(0o022)
     with tempfile.TemporaryDirectory(dir="/tmp") as scratch, tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
         output = Path(stage).resolve() / "release"
         output.mkdir(mode=0o700)
-        release(args, Path(scratch).resolve(), output)
+        release(args, Path(scratch).resolve(), output, pins)
