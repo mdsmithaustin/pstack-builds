@@ -14,7 +14,7 @@ Keep production credentials off the builder.
 The builder needs no PStack checkout. It owns the Gatekeeper patch in
 [`tools/gatekeeper/anyharness.patch`](tools/gatekeeper/anyharness.patch), copied unchanged from PStack commit
 `f640bc52f3cbae02c189fe15e5dcdd5757a66551` with its Go tests. The upstream MIT license sits beside it.
-The Mac tag and the `pstack` field in its `release.json` keep naming that commit, because the release is already published.
+For `0.1.0`, the Mac tag and the `pstack` field in its `release.json` name that commit.
 The Linux tag is a Gatekeeper version. It does not change when PStack skills change.
 
 ## Rebuild from the source asset
@@ -157,3 +157,83 @@ PSTACK_GATEKEEPER_SOURCE="$source" python3 -B -m unittest discover -s tests -p t
 
 To check the earlier command line on the Mac, repeat the command with `-p test_gatekeeper_release.py`.
 The test uses a placeholder checkout path when you omit `PSTACK_REPO`. Linux skips this Mac-only test.
+
+## Prepare the next release
+
+The next release keeps the same source archive, module proxy, Go toolchain, and Linux image, and amends only
+the patch. The steps above for `0.1.0` and their digests stay unchanged. The next release has no pinned
+digests in the checkout, so the build runs twice: once to generate candidate metadata, then again to
+reproduce the reviewed metadata on each platform.
+
+Set `patch` to the amended patch and `version` to the new version, such as `0.1.1`.
+Use the `source`, `proxy`, `go`, and `image` values from the steps above.
+
+### Build the candidates
+
+On the Mac, run the builder with `--patch` and `--version`:
+
+```sh
+python3 -I tools/gatekeeper-release "$PWD/mac-candidate" --source "$source" --proxy "$proxy" \
+  --patch "$patch" --version "$version"
+```
+
+On Linux, set `scratch` to a new empty directory and run the builder in the retained image:
+
+```sh
+docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD":/producer:ro -v "$source":/inputs/no-mistakes-91d52d7b.tar.gz:ro \
+  -v "$proxy":/inputs/proxy:ro -v "$go":/inputs/go1.25.0.linux-amd64.tar.gz:ro \
+  -v "$patch":/inputs/anyharness.patch:ro -v "$scratch":/scratch "$image" sh -ec '
+    echo "2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613  /inputs/go1.25.0.linux-amd64.tar.gz" | sha256sum -c -
+    mkdir /tmp/tool
+    tar -xzf /inputs/go1.25.0.linux-amd64.tar.gz -C /tmp/tool
+    PATH=/tmp/tool/go/bin:$PATH python3 -I /producer/tools/gatekeeper-release /scratch/release \
+      --source /inputs/no-mistakes-91d52d7b.tar.gz --proxy /inputs/proxy --patch /inputs/anyharness.patch "$@"' \
+  sh --version "$version"
+```
+
+The builder checks the source digest, applies the patch, runs the `TestPstack` tests, and stamps the build key.
+It records the binary and notices digests in `release.json` for review.
+
+- On Mac, the tag is `gatekeeper-v<version>-darwin-arm64`. The build key equals `source_key`.
+  It depends on `Darwin arm64`, the source digest, and the patch. Changing only the version leaves the key unchanged.
+- On Linux, the tag is `gatekeeper-v<version>-linux-amd64`.
+  The build key includes the tag, Go version, `CGO_ENABLED=0`, source digest, and patch.
+
+### Review the candidate metadata
+
+Keep each `release.json` with its assets. Set `mac="$PWD/mac-candidate"` and `linux="$scratch/release"`.
+Write the candidate contract.
+
+```sh
+python3 -I tools/gatekeeper-contract "$PWD/candidate" --darwin-arm64 "$mac" --linux-amd64 "$linux" \
+  --patch "$patch" --version "$version"
+```
+
+The assembler checks each report against the expected tag, build key, Go version, and upstream revision.
+It checks asset sizes and SHA-256 digests against the files in each directory. A mismatch stops assembly.
+Review the version, patch digest, keys, and asset digests in `candidate/gatekeeper.json`.
+Copy the file outside the output directory and set `reviewed` to the copy.
+
+### Reproduce and assemble the reviewed release
+
+Rebuild each platform in a fresh output directory, using `--contract "$reviewed"` in place of
+`--version "$version"`. For Linux, use a new `scratch`, add `-v "$reviewed":/inputs/gatekeeper.json:ro`,
+and end the command with `sh --contract /inputs/gatekeeper.json`.
+
+The builder and assembler both check the full schema 1 contract. They verify the Go version, upstream revision,
+source and patch digests, asset names, and the build and source keys for both targets.
+Only the Linux build key uses the contract version.
+The builder checks the rebuilt binary and notices against the reviewed digests for its platform.
+
+Set `mac` to the new Mac output directory and `linux="$scratch/release"` under the new `scratch`.
+Assemble the reviewed release.
+
+```sh
+python3 -I tools/gatekeeper-contract "$PWD/gatekeeper-v$version" --darwin-arm64 "$mac" --linux-amd64 "$linux" \
+  --patch "$patch" --contract "$reviewed"
+```
+
+The assembler checks every staged asset against its reviewed digest. A mismatch stops assembly.
+The new `gatekeeper.json` then matches the reviewed file.
+Obtain maintainer approval before staging or publishing the release.

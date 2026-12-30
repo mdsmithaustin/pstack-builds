@@ -1,5 +1,4 @@
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,28 +7,22 @@ import shutil
 import tempfile
 
 release = runpy.run_path(str(Path(__file__).with_name("gatekeeper-release")))
-VERSION = "0.1.0"
-UNAME = {("darwin", "arm64"): "Darwin arm64", ("linux", "amd64"): "Linux x86_64"}
+VERSION = release["VERSION"]
+manifest = release["manifest"]
 
 
-def source_key(platform, patch):
-    pin = f"{UNAME[platform]} {release['SOURCE_SHA256']}".encode()
-    return hashlib.sha256(pin + patch).hexdigest()[:24]
-
-
-def manifest(patch):
-    return {
-        "schema": 1, "version": VERSION, "go": release["GO"].removeprefix("go"), "revision": release["REVISION"],
-        "source": {"name": release["SOURCE"], "sha256": release["SOURCE_SHA256"]},
-        "patch": {"name": release["PATCH"].name, "sha256": release["PATCH_SHA256"]},
-        "targets": {
-            "-".join(platform): {
-                "key": target["key"], "source_key": source_key(platform, patch),
-                "binary": {"name": target["binary"], "sha256": target["sha256"]},
-                "notices": {"name": f"{target['binary']}-notices.txt", "sha256": target["notices_sha256"]},
-            } for platform, target in release["TARGETS"].items()
-        },
-    }
+def candidate(version, patch, inputs):
+    targets = {}
+    for platform in release["TARGETS"]:
+        folder = inputs["-".join(platform)]
+        target = release["next_target"](platform, version, patch)
+        report = release["report"](folder, target)
+        if json.loads((folder / "release.json").read_bytes()) != report:
+            raise ValueError(f"{folder} was not built from this patch as version {version} or its assets changed")
+        assets = report["assets"]
+        targets[platform] = dict(target, sha256=assets[target["binary"]]["sha256"],
+                                 notices_sha256=assets[release["NOTICES"]]["sha256"])
+    return manifest(patch, version, targets)
 
 
 def copy(source, output, expected):
@@ -39,7 +32,21 @@ def copy(source, output, expected):
 
 def assemble(inputs, output):
     patch = copy(release["PATCH"], output / release["PATCH"].name, release["PATCH_SHA256"])
-    contract = manifest(patch)
+    copy_assets(inputs, output, manifest(patch))
+
+
+def assemble_next(inputs, output, patch_path, version=None, reviewed=None):
+    patch = patch_path.read_bytes()
+    if version:
+        contract = candidate(version, patch, inputs)
+    else:
+        release["checked"](reviewed, patch)
+        contract = reviewed
+    copy(patch_path, output / release["PATCH"].name, contract["patch"]["sha256"])
+    copy_assets(inputs, output, contract)
+
+
+def copy_assets(inputs, output, contract):
     copy(inputs["darwin-arm64"] / release["SOURCE"], output / release["SOURCE"], release["SOURCE_SHA256"])
     for name, target in contract["targets"].items():
         binary = output / target["binary"]["name"]
@@ -54,12 +61,23 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     for platform in release["TARGETS"]:
         parser.add_argument("--" + "-".join(platform), type=Path, required=True, help="verified release directory")
+    parser.add_argument("--patch", type=Path, help="amended patch for the next release")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--version", help="next version: write candidate metadata from the built releases")
+    mode.add_argument("--contract", type=Path, help="reviewed gatekeeper.json: stop unless every asset matches it")
     args = parser.parse_args()
+    if bool(args.patch) != bool(args.version or args.contract):
+        parser.error("Use --patch with --version or --contract")
     if args.output.exists() or args.output.is_symlink():
         parser.error("Use a fresh output directory")
     os.umask(0o022)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
         output = Path(stage).resolve() / "contract"
         output.mkdir(mode=0o700)
-        assemble({"-".join(platform): getattr(args, "_".join(platform)) for platform in release["TARGETS"]}, output)
+        inputs = {"-".join(platform): getattr(args, "_".join(platform)) for platform in release["TARGETS"]}
+        if args.patch:
+            assemble_next(inputs, output, args.patch, args.version,
+                          args.contract and json.loads(args.contract.read_bytes()))
+        else:
+            assemble(inputs, output)
         release["rename_exclusive"](output, args.output)
