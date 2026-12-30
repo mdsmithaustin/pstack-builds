@@ -1,5 +1,4 @@
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,61 +7,22 @@ import shutil
 import tempfile
 
 release = runpy.run_path(str(Path(__file__).with_name("gatekeeper-release")))
-VERSION = "0.1.0"
-UNAME = {("darwin", "arm64"): "Darwin arm64", ("linux", "amd64"): "Linux x86_64"}
-
-
-def source_key(platform, patch):
-    pin = f"{UNAME[platform]} {release['SOURCE_SHA256']}".encode()
-    return hashlib.sha256(pin + patch).hexdigest()[:24]
-
-
-def manifest(patch, version=VERSION, targets=None):
-    return {
-        "schema": 1, "version": version, "go": release["GO"].removeprefix("go"), "revision": release["REVISION"],
-        "source": {"name": release["SOURCE"], "sha256": release["SOURCE_SHA256"]},
-        "patch": {"name": release["PATCH"].name, "sha256": hashlib.sha256(patch).hexdigest()},
-        "targets": {
-            "-".join(platform): {
-                "key": target["key"], "source_key": source_key(platform, patch),
-                "binary": {"name": target["binary"], "sha256": target["sha256"]},
-                "notices": {"name": f"{target['binary']}-notices.txt", "sha256": target["notices_sha256"]},
-            } for platform, target in (targets or release["TARGETS"]).items()
-        },
-    }
-
-
-def next_manifest(version, patch, digests):
-    targets = {}
-    for platform in release["TARGETS"]:
-        binary, notices = digests["-".join(platform)]
-        targets[platform] = dict(release["next_target"](platform, version, patch), sha256=binary,
-                                 notices_sha256=notices)
-    return manifest(patch, version, targets)
+VERSION = release["VERSION"]
+manifest = release["manifest"]
 
 
 def candidate(version, patch, inputs):
-    digests = {}
-    for platform, target in release["TARGETS"].items():
+    targets = {}
+    for platform in release["TARGETS"]:
         folder = inputs["-".join(platform)]
-        key = release["next_target"](platform, version, patch)["key"]
-        if json.loads((folder / "release.json").read_bytes())["build_key"] != key:
-            raise ValueError(f"{folder} was not built from this patch as version {version}")
-        digests["-".join(platform)] = (release["sha256"](folder / target["binary"]),
-                                      release["sha256"](folder / release["NOTICES"]))
-    return next_manifest(version, patch, digests)
-
-
-def checked(contract, patch):
-    try:
-        digests = {name: (pin["binary"]["sha256"], pin["notices"]["sha256"])
-                   for name, pin in contract["targets"].items()}
-        expected = next_manifest(contract["version"], patch, digests)
-    except (KeyError, TypeError, AttributeError):
-        expected = None
-    if expected != contract:
-        raise ValueError("Contract does not match the patch and version")
-    return contract
+        target = release["next_target"](platform, version, patch)
+        report = release["report"](folder, target)
+        if json.loads((folder / "release.json").read_bytes()) != report:
+            raise ValueError(f"{folder} was not built from this patch as version {version} or its assets changed")
+        assets = report["assets"]
+        targets[platform] = dict(target, sha256=assets[target["binary"]]["sha256"],
+                                 notices_sha256=assets[release["NOTICES"]]["sha256"])
+    return manifest(patch, version, targets)
 
 
 def copy(source, output, expected):
@@ -77,7 +37,11 @@ def assemble(inputs, output):
 
 def assemble_next(inputs, output, patch_path, version=None, reviewed=None):
     patch = patch_path.read_bytes()
-    contract = candidate(version, patch, inputs) if version else checked(reviewed, patch)
+    if version:
+        contract = candidate(version, patch, inputs)
+    else:
+        release["checked"](reviewed, patch)
+        contract = reviewed
     copy(patch_path, output / release["PATCH"].name, contract["patch"]["sha256"])
     copy_assets(inputs, output, contract)
 

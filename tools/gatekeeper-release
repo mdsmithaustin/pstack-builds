@@ -33,6 +33,8 @@ TARGETS = {
         sha256="e9041610f8d23a351fc2618f2a7af078c9490bc40c5274caaffb17494dd5b5c9",
         notices_sha256="c217041ae6380b469597effe8d641b1d9149c698d6e00884fcc7d726345bbc8e"),
 }
+VERSION = "0.1.0"
+UNAME = {("darwin", "arm64"): "Darwin arm64", ("linux", "amd64"): "Linux x86_64"}
 NEXT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 LICENSE_NAME = re.compile(r"([^.]+[-_])?(licen[cs]e|copying|notice)([.-].*)?", re.IGNORECASE)
 
@@ -61,13 +63,41 @@ def next_target(platform, version, patch):
     return dict(tag=tag, key=key, cgo=TARGETS[platform]["cgo"], binary=TARGETS[platform]["binary"])
 
 
-def reviewed(contract, patch, platform):
-    target = next_target(platform, contract["version"], patch)
-    pin = contract["targets"]["-".join(platform)]
-    if ((contract["source"]["sha256"], contract["patch"]["sha256"], pin["key"])
-            != (SOURCE_SHA256, hashlib.sha256(patch).hexdigest(), target["key"])):
+def source_key(platform, patch):
+    pin = f"{UNAME[platform]} {SOURCE_SHA256}".encode()
+    return hashlib.sha256(pin + patch).hexdigest()[:24]
+
+
+def manifest(patch, version=VERSION, targets=None):
+    return {
+        "schema": 1, "version": version, "go": GO.removeprefix("go"), "revision": REVISION,
+        "source": {"name": SOURCE, "sha256": SOURCE_SHA256},
+        "patch": {"name": PATCH.name, "sha256": hashlib.sha256(patch).hexdigest()},
+        "targets": {
+            "-".join(platform): {
+                "key": target["key"], "source_key": source_key(platform, patch),
+                "binary": {"name": target["binary"], "sha256": target["sha256"]},
+                "notices": {"name": f"{target['binary']}-notices.txt", "sha256": target["notices_sha256"]},
+            } for platform, target in (targets or TARGETS).items()
+        },
+    }
+
+
+def checked(contract, patch):
+    targets = {}
+    try:
+        version = contract["version"]
+        for platform in TARGETS:
+            pin = contract["targets"]["-".join(platform)]
+            binary, notices = pin["binary"]["sha256"], pin["notices"]["sha256"]
+            if not all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in (binary, notices)):
+                raise ValueError("Invalid SHA-256 in contract")
+            targets[platform] = dict(next_target(platform, version, patch), sha256=binary, notices_sha256=notices)
+    except (KeyError, TypeError) as error:
+        raise ValueError("Invalid Gatekeeper contract") from error
+    if type(contract.get("schema")) is not int or contract != manifest(patch, version, targets):
         raise ValueError("Contract does not match the source, patch and version")
-    return dict(target, sha256=pin["binary"]["sha256"], notices_sha256=pin["notices"]["sha256"]), patch
+    return targets
 
 
 def environment(work, go, proxy):
@@ -145,6 +175,15 @@ def rename_exclusive(staged, output):
         raise OSError(error, os.strerror(error), output)
 
 
+def report(output, target):
+    provenance = {"pstack": target["pstack"]} if "pstack" in target else {}
+    return {
+        "tag": target["tag"], **provenance, "revision": REVISION, "build_key": target["key"], "go": GO,
+        "assets": {name: {"sha256": sha256(output / name), "bytes": (output / name).stat().st_size}
+                   for name in (target["binary"], NOTICES, SOURCE)},
+    }
+
+
 def release(args, work, output, pins=pinned):
     go = shutil.which("go")
     if not go:
@@ -171,12 +210,7 @@ def release(args, work, output, pins=pinned):
     (output / NOTICES).write_text(text)
     if "notices_sha256" in target:
         require_sha256(output / NOTICES, target["notices_sha256"])
-    provenance = {"pstack": target["pstack"]} if "pstack" in target else {}
-    (output / "release.json").write_text(json.dumps({
-        "tag": target["tag"], **provenance, "revision": REVISION, "build_key": target["key"], "go": GO,
-        "assets": {name: {"sha256": sha256(output / name), "bytes": (output / name).stat().st_size}
-                   for name in (target["binary"], NOTICES, SOURCE)},
-    }, indent=2, sort_keys=True) + "\n")
+    (output / "release.json").write_text(json.dumps(report(output, target), indent=2, sort_keys=True) + "\n")
     rename_exclusive(output, args.output)
 
 
@@ -203,7 +237,8 @@ if __name__ == "__main__":
         pins = lambda platform: (next_target(platform, args.version, patch), patch)
     elif args.contract:
         contract, patch = json.loads(args.contract.read_bytes()), args.patch.read_bytes()
-        pins = lambda platform: reviewed(contract, patch, platform)
+        targets = checked(contract, patch)
+        pins = lambda platform: (targets[platform], patch)
     os.umask(0o022)
     with tempfile.TemporaryDirectory(dir="/tmp") as scratch, tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
         output = Path(stage).resolve() / "release"

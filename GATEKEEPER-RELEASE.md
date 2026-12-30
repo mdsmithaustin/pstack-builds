@@ -14,7 +14,7 @@ Keep production credentials off the builder.
 The builder needs no PStack checkout. It owns the Gatekeeper patch in
 [`tools/gatekeeper/anyharness.patch`](tools/gatekeeper/anyharness.patch), copied unchanged from PStack commit
 `f640bc52f3cbae02c189fe15e5dcdd5757a66551` with its Go tests. The upstream MIT license sits beside it.
-The Mac tag and the `pstack` field in its `release.json` keep naming that commit, because the release is already published.
+For `0.1.0`, the Mac tag and the `pstack` field in its `release.json` name that commit.
 The Linux tag is a Gatekeeper version. It does not change when PStack skills change.
 
 ## Rebuild from the source asset
@@ -192,39 +192,48 @@ docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)"
   sh --version "$version"
 ```
 
-The builder checks the source digest, applies the patch, runs the `TestPstack` tests, and stamps a build key
-derived from the patch and the version. It records the binary and notices digests in `release.json`
-without checking them. The tags are `gatekeeper-v<version>-darwin-arm64` and `gatekeeper-v<version>-linux-amd64`.
+The builder checks the source digest, applies the patch, runs the `TestPstack` tests, and stamps the build key.
+It records the binary and notices digests in `release.json` for review.
+
+- On Mac, the tag is `gatekeeper-v<version>-darwin-arm64`. The build key equals `source_key`.
+  It depends on `Darwin arm64`, the source digest, and the patch. Changing only the version leaves the key unchanged.
+- On Linux, the tag is `gatekeeper-v<version>-linux-amd64`.
+  The build key includes the tag, Go version, `CGO_ENABLED=0`, source digest, and patch.
 
 ### Review the candidate metadata
 
-Set `mac` and `linux` to the two candidate directories, then write the candidate contract:
+Keep each `release.json` with its assets. Set `mac="$PWD/mac-candidate"` and `linux="$scratch/release"`.
+Write the candidate contract.
 
 ```sh
 python3 -I tools/gatekeeper-contract "$PWD/candidate" --darwin-arm64 "$mac" --linux-amd64 "$linux" \
   --patch "$patch" --version "$version"
 ```
 
-The assembler stops if either `release.json` has a build key that does not match the patch and version.
-It writes `gatekeeper.json` in the schema 1 shape that the client reads, with the patch digest,
-both keys, and the observed digests. Review that file, then copy it outside the output directory
-and set `reviewed` to the copy.
+The assembler checks each report against the expected tag, build key, Go version, and upstream revision.
+It checks asset sizes and SHA-256 digests against the files in each directory. A mismatch stops assembly.
+Review the version, patch digest, keys, and asset digests in `candidate/gatekeeper.json`.
+Copy the file outside the output directory and set `reviewed` to the copy.
 
 ### Reproduce and assemble the reviewed release
 
 Rebuild each platform in a fresh output directory, using `--contract "$reviewed"` in place of
 `--version "$version"`. For Linux, use a new `scratch`, add `-v "$reviewed":/inputs/gatekeeper.json:ro`,
 and end the command with `sh --contract /inputs/gatekeeper.json`.
-The builder stops unless the source, patch, version, and build key match the contract, and unless
-the binary and notices match its digests.
 
-Set `mac` and `linux` to the rebuilt directories and assemble:
+The builder and assembler both check the full schema 1 contract. They verify the Go version, upstream revision,
+source and patch digests, asset names, and the build and source keys for both targets.
+Only the Linux build key uses the contract version.
+The builder checks the rebuilt binary and notices against the reviewed digests for its platform.
+
+Set `mac` to the new Mac output directory and `linux="$scratch/release"` under the new `scratch`.
+Assemble the reviewed release.
 
 ```sh
 python3 -I tools/gatekeeper-contract "$PWD/gatekeeper-v$version" --darwin-arm64 "$mac" --linux-amd64 "$linux" \
   --patch "$patch" --contract "$reviewed"
 ```
 
-The assembler stops unless the contract matches the patch and version and every staged asset matches
-its digest. The new `gatekeeper.json` then matches the reviewed file.
+The assembler checks every staged asset against its reviewed digest. A mismatch stops assembly.
+The new `gatekeeper.json` then matches the reviewed file.
 Obtain maintainer approval before staging or publishing the release.
