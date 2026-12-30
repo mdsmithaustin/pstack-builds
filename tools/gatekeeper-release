@@ -34,7 +34,8 @@ TARGETS = {
         notices_sha256="c217041ae6380b469597effe8d641b1d9149c698d6e00884fcc7d726345bbc8e"),
 }
 VERSION = "0.1.0"
-UNAME = {("darwin", "arm64"): "Darwin arm64", ("linux", "amd64"): "Linux x86_64"}
+UNAME = {("darwin", "arm64"): "Darwin arm64", ("linux", "amd64"): "Linux x86_64", ("linux", "arm64"): "Linux aarch64"}
+NEXT_TARGETS = (*TARGETS, ("linux", "arm64"))
 NEXT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 LICENSE_NAME = re.compile(r"([^.]+[-_])?(licen[cs]e|copying|notice)([.-].*)?", re.IGNORECASE)
 
@@ -51,16 +52,20 @@ def require_sha256(path, expected):
 
 
 def pinned(platform):
+    if platform not in TARGETS:
+        raise SystemExit(f"Install native {GO} for darwin/arm64 or linux/amd64, or build linux/arm64 with --patch")
     return TARGETS[platform], require_sha256(PATCH, PATCH_SHA256)
 
 
 def next_target(platform, version, patch):
     if not NEXT_VERSION.fullmatch(version):
         raise ValueError(f"Use a version such as 0.1.1, not {version!r}")
-    tag = f"gatekeeper-v{version}-{'-'.join(platform)}"
-    inputs = "Darwin arm64" if platform == ("darwin", "arm64") else f"{tag} {GO} CGO_ENABLED=0"
+    name = "-".join(platform)
+    tag = f"gatekeeper-v{version}-{name}"
+    darwin = platform == ("darwin", "arm64")
+    inputs = "Darwin arm64" if darwin else f"{tag} {GO} CGO_ENABLED=0"
     key = hashlib.sha256(f"{inputs} {SOURCE_SHA256}".encode() + patch).hexdigest()[:24]
-    return dict(tag=tag, key=key, cgo=TARGETS[platform]["cgo"], binary=TARGETS[platform]["binary"])
+    return dict(tag=tag, key=key, cgo="1" if darwin else "0", binary=f"pstack-gatekeeper-{name}")
 
 
 def source_key(platform, patch):
@@ -87,8 +92,11 @@ def checked(contract, patch):
     targets = {}
     try:
         version = contract["version"]
-        for platform in TARGETS:
-            pin = contract["targets"]["-".join(platform)]
+        for platform in NEXT_TARGETS:
+            name = "-".join(platform)
+            if platform not in TARGETS and name not in contract["targets"]:
+                continue
+            pin = contract["targets"][name]
             binary, notices = pin["binary"]["sha256"], pin["notices"]["sha256"]
             if not all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in (binary, notices)):
                 raise ValueError("Invalid SHA-256 in contract")
@@ -98,6 +106,16 @@ def checked(contract, patch):
     if type(contract.get("schema")) is not int or contract != manifest(patch, version, targets):
         raise ValueError("Contract does not match the source, patch and version")
     return targets
+
+
+def reviewed(contract, patch):
+    targets = checked(contract, patch)
+
+    def pins(platform):
+        if platform not in targets:
+            raise SystemExit(f"The reviewed contract has no {'-'.join(platform)} target")
+        return targets[platform], patch
+    return pins
 
 
 def environment(work, go, proxy):
@@ -192,14 +210,14 @@ def release(args, work, output, pins=pinned):
     toolchain = subprocess.run(["go", "env", "GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOROOT"], env=env,
                                check=True, capture_output=True, text=True).stdout.splitlines()
     platform = tuple(toolchain[1:3])
-    if toolchain[0] != GO or platform not in TARGETS:
-        raise SystemExit(f"Install native {GO} for darwin/arm64 or linux/amd64")
-    env["CGO_ENABLED"] = TARGETS[platform]["cgo"]
+    if toolchain[0] != GO or platform not in NEXT_TARGETS:
+        raise SystemExit(f"Install native {GO} for darwin/arm64, linux/amd64 or linux/arm64")
+    target, patch = pins(platform)
+    env["CGO_ENABLED"] = target["cgo"]
 
     source = output / SOURCE
     shutil.copyfile(args.source, source)
     require_sha256(source, SOURCE_SHA256)
-    target, patch = pins(platform)
     tree = build(source, work, target["key"], env, patch)
     binary = output / target["binary"]
     shutil.copyfile(work / "no-mistakes", binary)
@@ -236,9 +254,7 @@ if __name__ == "__main__":
         patch = args.patch.read_bytes()
         pins = lambda platform: (next_target(platform, args.version, patch), patch)
     elif args.contract:
-        contract, patch = json.loads(args.contract.read_bytes()), args.patch.read_bytes()
-        targets = checked(contract, patch)
-        pins = lambda platform: (targets[platform], patch)
+        pins = reviewed(json.loads(args.contract.read_bytes()), args.patch.read_bytes())
     os.umask(0o022)
     with tempfile.TemporaryDirectory(dir="/tmp") as scratch, tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
         output = Path(stage).resolve() / "release"

@@ -13,7 +13,8 @@ The [Workshop skill](https://github.com/mdsmithaustin/pstack/tree/main/skills/wo
 [Build the Gatekeeper release for Apple silicon or Linux x86-64](GATEKEEPER-RELEASE.md) from retained source
 and [assemble its versioned contract](GATEKEEPER-RELEASE.md#assemble-the-versioned-contract).
 
-[Prepare and reproduce the next Gatekeeper release](GATEKEEPER-RELEASE.md#prepare-the-next-release) from an amended patch.
+[Prepare and reproduce the next Gatekeeper release](GATEKEEPER-RELEASE.md#prepare-the-next-release)
+from an amended patch, optionally adding Linux ARM64.
 
 [Stage both source histories](COLLECT.md) and [rehearse a source restore](DRILL.md) with a temporary test key.
 
