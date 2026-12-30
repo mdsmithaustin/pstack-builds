@@ -148,3 +148,35 @@ test('a question-free return preserves the original request, open work and deleg
   assert.match(packet, /Revision acceptance and implementation authorization are both outstanding/)
   assert.doesNotMatch(packet, /## Answers kept for review/)
 })
+
+test('a successful acknowledgment survives a concurrent return after a stale lock', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workshop-receipts-'))
+  const dir = root + '/session'
+  const file = root + '/input.json'
+  const session = (cmd, arg) => run(cmd, dir, arg)
+  fs.writeFileSync(file, JSON.stringify({ brief: 'Review the print order.', reviewers: ['Buyer'] }))
+  const { key } = await session('open', file)
+  t.after(async () => {
+    try {
+      await session('close')
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+  const handoff = () => session('writeBrief', { key, action: 'poteto' })
+  await handoff()
+  const { digest } = await session('watch', 1)
+  const receipt = { key, digest, role: 'reviewer', by: 'Buyer', readback: 'The order is final.' }
+  fs.writeFileSync(file, JSON.stringify(receipt))
+  fs.writeFileSync(dir + '/session.lock', '2147483647')
+  let concurrent
+  t.mock.method(process, 'kill', () => {
+    concurrent = handoff()
+    throw Object.assign(Error(), { code: 'ESRCH' })
+  }, { times: 1 })
+  const ack = session('ack', file)
+  const [buyer, writer] = await Promise.allSettled([ack, concurrent])
+  assert.equal(buyer.status, 'fulfilled', buyer.reason)
+  assert.deepEqual((await session('watch', 1)).acknowledgments, [receipt])
+  assert.ok(writer.value?.sequence, writer.reason)
+})
