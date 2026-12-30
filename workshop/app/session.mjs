@@ -168,6 +168,26 @@ function control(m, p) {
   return check(m)
 }
 
+function recoverLock(lock, legacy) {
+  try {
+    const marker = legacy ? null : fs.readdirSync(lock)[0]
+    if (!legacy && !marker) return true
+    const pid = Number(legacy ? read(lock) : marker.split('.')[0])
+    if (!pid) return false
+    try {
+      process.kill(pid, 0)
+      return false
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error
+    }
+    fs.rmSync(legacy ? lock : lock + '/' + marker, { force: true })
+    return true
+  } catch (error) {
+    if (['ENOENT', 'EISDIR', 'ERR_FS_EISDIR'].includes(error.code)) return true
+    throw error
+  }
+}
+
 export async function run(cmd, dir, arg, links, plan) {
   const stateFile = dir + '/state.json'
   if (!fs.existsSync(stateFile)) {
@@ -235,25 +255,25 @@ export async function run(cmd, dir, arg, links, plan) {
     (['writeBrief', 'illustrate', 'resolve', 'ack', 'reply', 'continuation', 'investigated'].includes(cmd)
       ? 8000
       : 0)
-  for (;;) {
-    try {
-      fs.writeFileSync(lock, String(process.pid), { flag: 'wx' })
-      break
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error
+  const marker = process.pid + '.' + randomUUID()
+  const candidate = lock + '.' + marker
+  fs.mkdirSync(candidate, { mode: 0o700 })
+  try {
+    fs.writeFileSync(candidate + '/' + marker, '')
+    for (;;) {
       try {
-        const pid = Number(read(lock))
-        if (pid) process.kill(pid, 0)
-      } catch (owner) {
-        if (owner.code === 'ENOENT') continue
-        if (owner.code !== 'ESRCH') throw owner
-        fs.rmSync(lock, { force: true })
-        continue
+        fs.renameSync(candidate, lock)
+        break
+      } catch (error) {
+        if (!['ENOTEMPTY', 'EEXIST', 'ENOTDIR'].includes(error.code)) throw error
+        if (recoverLock(lock, error.code === 'ENOTDIR')) continue
       }
       if (cmd === 'listen' || cmd === 'watch-figma') return { event: 'busy' }
       if (Date.now() >= deadline) throw Error('Another workshop command is active')
       await delay(25)
     }
+  } finally {
+    fs.rmSync(candidate, { recursive: true, force: true })
   }
   try {
     if (cmd !== 'exchange') return await session(cmd, dir, arg, stateFile, links, plan)
@@ -280,7 +300,12 @@ export async function run(cmd, dir, arg, links, plan) {
     }
     return { ...request, event: 'awaiting file reply', error: parse(file).error }
   } finally {
-    fs.unlinkSync(lock)
+    fs.unlinkSync(lock + '/' + marker)
+    try {
+      fs.rmdirSync(lock)
+    } catch (error) {
+      if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(error.code)) throw error
+    }
   }
 }
 

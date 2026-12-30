@@ -73,7 +73,7 @@ Reject any digest mismatch or missing checksum output.
 shasum -a 256 "$release_dir"/release/*.tar.gz
 ```
 
-- `pstack-workshop-linux-x64.tar.gz` must match `57c31e6db4518968f6afdafa410b786e8ce4b6379524dd96c4efa2074e99ba6d`.
+- `pstack-workshop-linux-x64.tar.gz` must match `92e323def135d36e77cabe17061fb63a6932de265a0a73be0a11475a79c9ac47`.
   Keep the runtime intact with its licenses, notices, and editor build record.
   The included README describes the standalone pilot sample on Ubuntu.
   The build record keeps the Ubuntu release and toolchain and leaves out the builder kernel.
