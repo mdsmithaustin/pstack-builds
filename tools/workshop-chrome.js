@@ -376,3 +376,51 @@ test("Workshop chrome clears a snapshot warning after an overlapping retry succe
   await flushPromises();
   assert.equal(chrome.element("outdatedBanner").hidden, true);
 });
+
+test("Workshop chrome refreshes after a reconnect and on a reply", async () => {
+  let sequence = 0;
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url) => url.endsWith("/snapshot.json")
+      ? { ok: true, json: async () => ({ sequence: ++sequence }) }
+      : whiteboardFetch(url),
+  });
+  const updates = () => chrome.postedToFrame.filter((m) => m.type === "workshop-update").map((m) => m.snapshot.sequence);
+  const first = chrome.webSocketAt(0);
+  first.protocolListeners.get("open")();
+  await flushPromises();
+  assert.deepEqual(updates(), []);
+  first.protocolListeners.get("close")();
+  chrome.runTimers(500);
+  const second = chrome.webSocketAt(1);
+  second.protocolListeners.get("open")();
+  await flushPromises();
+  assert.deepEqual(updates(), [1]);
+  second.listeners.get("agent-reply")({ data: JSON.stringify({ text: "Updated" }) });
+  await flushPromises();
+  assert.deepEqual(updates(), [1, 2]);
+});
+
+test("Workshop chrome ignores a snapshot from another workspace", async (t) => {
+  const snapshots = [{ workspace: "other", sequence: 1000 }, { workspace: "own", sequence: 1 }];
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url) => url.endsWith("/snapshot.json")
+      ? { ok: true, json: async () => snapshots.shift() }
+      : whiteboardFetch(url),
+  });
+  const updates = () => chrome.postedToFrame.filter((m) => m.type === "workshop-update").map((m) => m.snapshot.workspace);
+  chrome.eventSource().listeners.get("reload")();
+  await flushPromises();
+  const { port1, port2 } = new MessageChannel();
+  t.after(() => port1.close());
+  for (const handler of chrome.messageHandlers())
+    handler({
+      source: chrome.element("artifact").contentWindow,
+      ports: [port2],
+      data: { type: "workshop-tab", workspace: "own" },
+    });
+  await flushPromises();
+  assert.deepEqual(updates(), []);
+  chrome.runTimers(800);
+  await flushPromises();
+  assert.deepEqual(updates(), ["own"]);
+});
