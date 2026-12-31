@@ -54,7 +54,7 @@ class NextBuild(unittest.TestCase):
         self.source = self.root / "source.tar.gz"
         with tarfile.open(self.source, "w:gz") as bundle:
             bundle.add(tree, tree.name)
-        self.tool["release"].__globals__["SOURCE_SHA256"] = sha256(self.source.read_bytes())
+        self.tool["SOURCES"][self.tool["REVISION"]] = sha256(self.source.read_bytes())
         (self.root / "goroot").mkdir()
         (self.root / "goroot/LICENSE").write_text("go bsd\n")
         self.patch = b"amended patch\n"
@@ -133,15 +133,14 @@ class NextContract(unittest.TestCase):
         self.patch = self.root / "amended.patch"
         self.patch.write_bytes(b"amended patch\n")
         self.inputs = {}
-        release["SOURCE_SHA256"] = sha256(b"source")
-        release["next_target"].__globals__["SOURCE_SHA256"] = release["SOURCE_SHA256"]
+        release["SOURCES"][release["REVISION"]] = sha256(b"source")
         for platform, target in release["TARGETS"].items():
             name = "-".join(platform)
             folder = self.inputs[name] = self.root / name
             folder.mkdir()
             (folder / target["binary"]).write_bytes(name.encode())
             (folder / release["NOTICES"]).write_bytes(f"{name} licenses".encode())
-            (folder / release["SOURCE"]).write_bytes(b"source")
+            (folder / release["source_name"](release["REVISION"])).write_bytes(b"source")
             key = release["next_target"](platform, "0.1.1", self.patch.read_bytes())["key"]
             (folder / "release.json").write_text(json.dumps({
                 "tag": f"gatekeeper-v0.1.1-{name}", "revision": PINNED["revision"], "build_key": key,

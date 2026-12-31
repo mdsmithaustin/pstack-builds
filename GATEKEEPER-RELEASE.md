@@ -160,16 +160,39 @@ The test uses a placeholder checkout path when you omit `PSTACK_REPO`. Linux ski
 
 ## Prepare the next release
 
-The next release keeps the same source archive, module proxy, Go toolchain, and Linux image, and amends only
-the patch. The steps above for `0.1.0` and their digests stay unchanged. The next release has no pinned
+The next release keeps the same module proxy, Go toolchain, and Linux image. It uses one of these NoMistakes
+sources with its matching patch. The steps above for `0.1.0` and their digests stay unchanged.
+
+| NoMistakes commit | Source archive | SHA-256 | Patch |
+| --- | --- | --- | --- |
+| `46f4b652f05f35fcda211901efefd08d7ad57e9b` | `no-mistakes-46f4b652.tar.gz` | `052c10aa01cfd4395bb5461944bdebed79c3c4d5de0c221890d81f6d88ea6a0b` | [`anyharness-46f4b652.patch`](tools/gatekeeper/anyharness-46f4b652.patch) |
+| `91d52d7b96068808cfc2f49c872b81957028a3fc` | `no-mistakes-91d52d7b.tar.gz` | `b7c7215c84ec4c57c25b4d660bc11a8808eacebd85b8268a505116203894611d` | [`anyharness.patch`](tools/gatekeeper/anyharness.patch), published in `0.1.0` and `0.1.1` |
+
+Use the `46f4b652` source for new releases. Use `91d52d7b` to reproduce `0.1.1`. Until a release retains the new
+archive, download it from the upstream repository and check its SHA-256:
+
+```sh
+source="$PWD/no-mistakes-46f4b652.tar.gz"
+curl -fsSL -o "$source" https://codeload.github.com/kunchenguid/no-mistakes/tar.gz/46f4b652f05f35fcda211901efefd08d7ad57e9b
+shasum -a 256 "$source"
+```
+
+The builder recognizes the source by its SHA-256 and refuses any other archive. It also refuses a patch
+that inserts lines without context into the `46f4b652` source, because Git could insert them at the wrong places.
+
+To move to a later upstream commit, commit the patched `46f4b652` tree and cherry-pick that commit onto the new one.
+Write the new patch with `git diff --binary -U3`. Add the commit and its archive digest to `SOURCES` in
+`tools/gatekeeper-release`.
+
+The next release has no pinned
 digests in the checkout, so the build runs twice: once to generate candidate metadata, then again to
 reproduce the reviewed metadata on each platform.
 
 The next release can add a Linux ARM64 target, built with cgo off on a Linux aarch64 machine.
 The `0.1.0` release keeps its two targets, and the builder refuses linux/arm64 without `--patch`.
 
-Set `patch` to the amended patch and `version` to the new version, such as `0.1.1`.
-Use the `source`, `proxy`, `go`, and `image` values from the steps above.
+Set `source` to the source archive, `patch` to its patch, and `version` to the new version, such as `0.2.0`.
+Use the `proxy`, `go`, and `image` values from the steps above. Both sources lock the same Go modules.
 
 ### Build the candidates
 
@@ -184,14 +207,14 @@ On Linux, set `scratch` to a new empty directory and run the builder in the reta
 
 ```sh
 docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)" \
-  -v "$PWD":/producer:ro -v "$source":/inputs/no-mistakes-91d52d7b.tar.gz:ro \
+  -v "$PWD":/producer:ro -v "$source":/inputs/no-mistakes.tar.gz:ro \
   -v "$proxy":/inputs/proxy:ro -v "$go":/inputs/go1.25.0.linux-amd64.tar.gz:ro \
   -v "$patch":/inputs/anyharness.patch:ro -v "$scratch":/scratch "$image" sh -ec '
     echo "2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613  /inputs/go1.25.0.linux-amd64.tar.gz" | sha256sum -c -
     mkdir /tmp/tool
     tar -xzf /inputs/go1.25.0.linux-amd64.tar.gz -C /tmp/tool
     PATH=/tmp/tool/go/bin:$PATH python3 -I /producer/tools/gatekeeper-release /scratch/release \
-      --source /inputs/no-mistakes-91d52d7b.tar.gz --proxy /inputs/proxy --patch /inputs/anyharness.patch "$@"' \
+      --source /inputs/no-mistakes.tar.gz --proxy /inputs/proxy --patch /inputs/anyharness.patch "$@"' \
   sh --version "$version"
 ```
 
@@ -230,8 +253,8 @@ The assembler accepts `--linux-arm64` only with `--patch`.
 
 The assembler checks each report against the expected tag, build key, Go version, and upstream revision.
 It checks asset sizes and SHA-256 digests against the files in each directory, and checks each directory's
-source archive against the pinned digest. A mismatch stops assembly.
-Review the version, patch digest, keys, and asset digests in `candidate/gatekeeper.json`.
+source archive against the pinned digest. Every directory must come from the same source.
+A mismatch stops assembly. Review the version, patch digest, keys, and asset digests in `candidate/gatekeeper.json`.
 Copy the file outside the output directory and set `reviewed` to the copy.
 
 ### Reproduce and assemble the reviewed release
