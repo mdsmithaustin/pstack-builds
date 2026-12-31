@@ -165,6 +165,9 @@ the patch. The steps above for `0.1.0` and their digests stay unchanged. The nex
 digests in the checkout, so the build runs twice: once to generate candidate metadata, then again to
 reproduce the reviewed metadata on each platform.
 
+The next release can add a Linux ARM64 target, built with cgo off on a Linux aarch64 machine.
+The `0.1.0` release keeps its two targets, and the builder refuses linux/arm64 without `--patch`.
+
 Set `patch` to the amended patch and `version` to the new version, such as `0.1.1`.
 Use the `source`, `proxy`, `go`, and `image` values from the steps above.
 
@@ -199,6 +202,18 @@ It records the binary and notices digests in `release.json` for review.
   It depends on `Darwin arm64`, the source digest, and the patch. Changing only the version leaves the key unchanged.
 - On Linux, the tag is `gatekeeper-v<version>-linux-amd64`.
   The build key includes the tag, Go version, `CGO_ENABLED=0`, source digest, and patch.
+- On Linux ARM64, the tag is `gatekeeper-v<version>-linux-arm64`. The build key follows the Linux rule with this tag.
+  Its `source_key` depends on `Linux aarch64`, the source digest, and the patch.
+
+To add Linux ARM64, use a Linux aarch64 machine with native Python 3.12 or later, Git, and Go 1.25.0 for
+linux/arm64 first on `PATH`. The retained image is linux/amd64 only. Check `go1.25.0.linux-arm64.tar.gz`
+against the SHA-256 listed at <https://go.dev/dl/> before unpacking it.
+Keep production credentials off the builder. Run the builder with the same `source` and `proxy`:
+
+```sh
+python3 -I tools/gatekeeper-release "$PWD/arm64-candidate" --source "$source" --proxy "$proxy" \
+  --patch "$patch" --version "$version"
+```
 
 ### Review the candidate metadata
 
@@ -210,8 +225,12 @@ python3 -I tools/gatekeeper-contract "$PWD/candidate" --darwin-arm64 "$mac" --li
   --patch "$patch" --version "$version"
 ```
 
+To include Linux ARM64, set `arm64` to the Linux ARM64 output directory and add `--linux-arm64 "$arm64"`.
+The assembler accepts `--linux-arm64` only with `--patch`.
+
 The assembler checks each report against the expected tag, build key, Go version, and upstream revision.
-It checks asset sizes and SHA-256 digests against the files in each directory. A mismatch stops assembly.
+It checks asset sizes and SHA-256 digests against the files in each directory, and checks each directory's
+source archive against the pinned digest. A mismatch stops assembly.
 Review the version, patch digest, keys, and asset digests in `candidate/gatekeeper.json`.
 Copy the file outside the output directory and set `reviewed` to the copy.
 
@@ -220,20 +239,24 @@ Copy the file outside the output directory and set `reviewed` to the copy.
 Rebuild each platform in a fresh output directory, using `--contract "$reviewed"` in place of
 `--version "$version"`. For Linux, use a new `scratch`, add `-v "$reviewed":/inputs/gatekeeper.json:ro`,
 and end the command with `sh --contract /inputs/gatekeeper.json`.
+For Linux ARM64, run the builder on the Linux aarch64 machine in a fresh output directory.
+The builder stops when the reviewed contract has no `linux-arm64` target.
 
 The builder and assembler both check the full schema 1 contract. They verify the Go version, upstream revision,
-source and patch digests, asset names, and the build and source keys for both targets.
+source and patch digests, asset names, and the build and source keys for every target.
 Only the Linux build key uses the contract version.
 The builder checks the rebuilt binary and notices against the reviewed digests for its platform.
 
 Set `mac` to the new Mac output directory and `linux="$scratch/release"` under the new `scratch`.
-Assemble the reviewed release.
+Assemble the reviewed release. For a reviewed contract with Linux ARM64, set `arm64` to the new Linux ARM64
+output directory and add `--linux-arm64 "$arm64"`.
 
 ```sh
 python3 -I tools/gatekeeper-contract "$PWD/gatekeeper-v$version" --darwin-arm64 "$mac" --linux-amd64 "$linux" \
   --patch "$patch" --contract "$reviewed"
 ```
 
-The assembler checks every staged asset against its reviewed digest. A mismatch stops assembly.
+The assembler stops unless you give exactly the targets in the reviewed contract.
+It checks every staged asset against its reviewed digest. A mismatch stops assembly.
 The new `gatekeeper.json` then matches the reviewed file.
 Obtain maintainer approval before staging or publishing the release.

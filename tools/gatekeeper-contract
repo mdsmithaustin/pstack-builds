@@ -13,12 +13,13 @@ manifest = release["manifest"]
 
 def candidate(version, patch, inputs):
     targets = {}
-    for platform in release["TARGETS"]:
-        folder = inputs["-".join(platform)]
+    for name, folder in inputs.items():
+        platform = tuple(name.split("-"))
         target = release["next_target"](platform, version, patch)
         report = release["report"](folder, target)
         if json.loads((folder / "release.json").read_bytes()) != report:
             raise ValueError(f"{folder} was not built from this patch as version {version} or its assets changed")
+        release["require_sha256"](folder / release["SOURCE"], release["SOURCE_SHA256"])
         assets = report["assets"]
         targets[platform] = dict(target, sha256=assets[target["binary"]]["sha256"],
                                  notices_sha256=assets[release["NOTICES"]]["sha256"])
@@ -41,6 +42,8 @@ def assemble_next(inputs, output, patch_path, version=None, reviewed=None):
         contract = candidate(version, patch, inputs)
     else:
         release["checked"](reviewed, patch)
+        if reviewed["targets"].keys() != inputs.keys():
+            raise ValueError(f"Give exactly the reviewed targets: {', '.join(sorted(reviewed['targets']))}")
         contract = reviewed
     copy(patch_path, output / release["PATCH"].name, contract["patch"]["sha256"])
     copy_assets(inputs, output, contract)
@@ -61,6 +64,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     for platform in release["TARGETS"]:
         parser.add_argument("--" + "-".join(platform), type=Path, required=True, help="verified release directory")
+    parser.add_argument("--linux-arm64", type=Path, help="verified next release directory, only with --patch")
     parser.add_argument("--patch", type=Path, help="amended patch for the next release")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--version", help="next version: write candidate metadata from the built releases")
@@ -68,13 +72,16 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if bool(args.patch) != bool(args.version or args.contract):
         parser.error("Use --patch with --version or --contract")
+    if args.linux_arm64 and not args.patch:
+        parser.error("Use --linux-arm64 only with --patch")
     if args.output.exists() or args.output.is_symlink():
         parser.error("Use a fresh output directory")
     os.umask(0o022)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as stage:
         output = Path(stage).resolve() / "contract"
         output.mkdir(mode=0o700)
-        inputs = {"-".join(platform): getattr(args, "_".join(platform)) for platform in release["TARGETS"]}
+        inputs = {"-".join(platform): folder for platform in release["NEXT_TARGETS"]
+                  if (folder := getattr(args, "_".join(platform)))}
         if args.patch:
             assemble_next(inputs, output, args.patch, args.version,
                           args.contract and json.loads(args.contract.read_bytes()))
