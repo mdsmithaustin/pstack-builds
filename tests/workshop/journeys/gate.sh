@@ -10,4 +10,4 @@ fi
 if [[ -z ${CHROME:-} ]]; then
   node_modules/.bin/playwright install --only-shell chromium
 fi
-node journeys/check.mjs
+bash with-cache.sh node journeys/check.mjs

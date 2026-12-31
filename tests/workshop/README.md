@@ -14,7 +14,9 @@ Verify both builds again before publishing.
 
 ## Prepare a test cache
 
-Use a private cache for the source build. The first preparation installs locked dependencies and builds the editor and renderer.
+By default, `npm test`, `npm run test:journeys` and `bash journeys/gate.sh` in `tests/workshop` each share one temporary Workshop cache across their checks. Each command removes its cache on success or failure.
+
+For manual checks or offline reuse, set `XDG_CACHE_HOME` to a private directory. The tests keep that cache until you delete it. The first preparation installs locked dependencies and builds the editor and renderer.
 
 ```sh
 XDG_CACHE_HOME=$(mktemp -d) && export XDG_CACHE_HOME &&
