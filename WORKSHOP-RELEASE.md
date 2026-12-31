@@ -36,6 +36,27 @@ Use a fresh `output` path.
 python3 -I tools/workshop-release "$PWD" "$output" --inputs "$inputs"
 ```
 
+## Build a new editor version
+
+After the source, npm and patch pins in `tools/rebuild_workshop.py` change, the pins in
+`tools/workshop-release` no longer match. Collect new inputs online, then build a candidate.
+Commit the new recipe pins first, because the builder uses HEAD.
+
+```sh
+work=$(mktemp -d)
+python3 -B tools/rebuild_workshop.py collect "$work/inputs"
+python3 -I tools/workshop-release "$PWD" "$work/candidate" --inputs "$work/inputs" --candidate
+python3 -I tools/workshop-release "$PWD" "$work/again" --inputs "$work/inputs" --candidate
+cmp "$work/candidate/candidate.json" "$work/again/candidate.json" && cat "$work/candidate/candidate.json"
+```
+
+`--candidate` skips the store and archive pins and writes `candidate.json` with a `candidate-` tag. Never publish
+a candidate. Copy `store_sha256`, the new source bundle name, and both asset digests into
+`tools/workshop-release`, `tests/test_workshop_release.py`, and this guide. Keep `$work/inputs` and the
+source bundle. Another collection can produce a different pnpm index and different digests.
+Then run [Build from local inputs](#build-from-local-inputs), which checks the new pins.
+Follow the [Linux steps](WORKSHOP-LINUX-RELEASE.md#build-a-new-editor-version) for the other targets.
+
 ## Verify and distribute
 
 Stop on a nonzero exit or a missing file. The builder leaves existing destinations intact.

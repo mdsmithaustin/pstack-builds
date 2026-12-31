@@ -61,6 +61,22 @@ docker run "${docker_options[@]}" --network none -v "$inputs:/inputs:ro" -v "$re
   python3 -I /builds/tools/workshop-release /builds /out/release --inputs /inputs
 ```
 
+## Build a new editor version
+
+Read [the Mac steps](WORKSHOP-RELEASE.md#build-a-new-editor-version) for when this applies and which files to update.
+Set `image` and `docker_options` for one platform, then run the online collection and two offline builds.
+
+```bash
+work=$(mktemp -d)
+docker run "${docker_options[@]}" -v "$work:/out" "$image" \
+  python3 -B /builds/tools/rebuild_workshop.py collect /out/inputs
+for name in candidate again; do
+  docker run "${docker_options[@]}" --network none -v "$work:/out" -v "$work/inputs:/inputs:ro" "$image" \
+    python3 -I /builds/tools/workshop-release /builds "/out/$name" --inputs /inputs --candidate
+done
+cmp "$work/candidate/candidate.json" "$work/again/candidate.json" && cat "$work/candidate/candidate.json"
+```
+
 ## Verify and distribute
 
 Stop on a nonzero exit or a missing file. The builder leaves existing destinations intact.

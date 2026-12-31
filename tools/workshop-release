@@ -105,6 +105,12 @@ def package_linux(store_digest, readme, checkout, source, reference, runtime, ro
     package_workshop.package(root, Path(cache), runtime)
 
 
+def candidate(target, revision, store):
+    prefix = target["source"].rsplit("-", 1)[0]
+    return dict(target, source=f"{prefix}-{revision[:8]}.tar.gz", store=store,
+                prefix="candidate-" + target["prefix"])
+
+
 def release(args, target, work, output):
     checkout = work / "builds"
     node = shutil.which("node")
@@ -117,6 +123,13 @@ def release(args, target, work, output):
     subprocess.run(["git", "checkout", "--quiet", "--detach", revision], cwd=checkout, check=True, env=env)
     sys.path.insert(0, str(checkout / "tools"))
     import rebuild_workshop as recipe
+
+    if args.candidate:
+        target = candidate(target, recipe.REVISION, recipe.sha256(args.inputs / "source/store.json"))
+
+    def check(path, expected):
+        if not args.candidate:
+            recipe.require_sha256(path, expected)
 
     if args.fetch:
         bundle = work / target["source"]
@@ -131,7 +144,7 @@ def release(args, target, work, output):
         reference = args.inputs.resolve() / "reference"
         recipe.require_sha256(source / "source.tgz", recipe.SOURCE_SHA256)
         bundle_source(source, recipe.REVISION, bundle)
-        recipe.require_sha256(bundle, target["bundle_sha256"])
+        check(bundle, target["bundle_sha256"])
     else:
         shutil.copyfile(args.source, bundle)
         recipe.require_sha256(bundle, target["bundle_sha256"])
@@ -150,16 +163,17 @@ def release(args, target, work, output):
         recipe.run(checkout, env, sys.executable, "-EB", "tools/package_workshop.py", source,
                    "--store-digest", target["store"], "--tarballs", reference, runtime,
                    prefix=recipe.offline_prefix())
-    recipe.require_sha256(runtime, target["sha256"])
+    check(runtime, target["sha256"])
     with tarfile.open(runtime) as archive:
         for name in ("LICENSE", "runtime/NOTICE.txt", "runtime/editor/LICENSE", "runtime/editor/THIRD-PARTY-NOTICES.md"):
             if not archive.extractfile("pstack-workshop/" + name).read().strip():
                 raise ValueError(f"Empty notice: {name}")
-    recipe.write_json(output / "release.json", {
+    recipe.write_json(output / ("candidate.json" if args.candidate else "release.json"), {
         "tag": f"{target['prefix']}-{revision[:9]}", "builds": revision, "revision": recipe.REVISION,
         "source_sha256": recipe.SOURCE_SHA256,
-        "assets": {target["runtime"]: {"sha256": target["sha256"], "bytes": runtime.stat().st_size},
-                   target["source"]: {"sha256": target["bundle_sha256"], "bytes": bundle.stat().st_size}},
+        **({"store_sha256": target["store"]} if args.candidate else {}),
+        "assets": {path.name: {"sha256": recipe.sha256(path), "bytes": path.stat().st_size}
+                   for path in (runtime, bundle)},
     })
     recipe.rename_exclusive(output, args.output)
 
@@ -172,7 +186,11 @@ if __name__ == "__main__":
     inputs.add_argument("--source", type=Path)
     inputs.add_argument("--inputs", type=Path)
     parser.add_argument("--fetch", action="store_true", help="only fetch --source inputs for an offline --inputs build")
+    parser.add_argument("--candidate", action="store_true",
+                        help="build a new editor version from --inputs and record its digests without pins")
     args = parser.parse_args()
+    if args.candidate and not args.inputs:
+        parser.error("--candidate requires --inputs")
     if args.fetch and not args.source:
         parser.error("--fetch requires --source")
     target = TARGETS.get((sys.platform, platform.machine()))
