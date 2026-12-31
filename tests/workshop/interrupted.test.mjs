@@ -1,0 +1,255 @@
+import assert from 'node:assert/strict'
+import { spawnSync, execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+
+const launcher = path.resolve(import.meta.dirname, '../../workshop/workshop.mjs')
+const build = execFileSync(process.execPath, [launcher, 'prepare'], { encoding: 'utf8' }).trim()
+const { run } = await import(build + '/session.mjs')
+const first = 'What happens if delivery fails?'
+const second = 'Which action retries delivery?'
+
+async function review(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workshop-interrupted-'))
+  const dir = root + '/session'
+  const at = name => dir + '/' + name
+  const json = name => JSON.parse(fs.readFileSync(at(name)))
+  const session = (cmd, arg) => run(cmd, dir, arg)
+  const opened = await session('open', path.join(import.meta.dirname, 'example.json'))
+  const { origin, pathname } = new URL(opened.url)
+  const id = pathname.split('/').at(-1)
+  t.after(() => {
+    execFileSync(process.execPath, [build + '/editor/dist/cli.mjs', 'stop', '--port', new URL(origin).port], {
+      stdio: 'ignore',
+      env: { PATH: process.env.PATH, HOME: dir + '/home', LAVISH_AXI_STATE_DIR: dir + '/runtime', LAVISH_AXI_TELEMETRY: '0' },
+    })
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+  return {
+    root, dir, at, json, session, opened,
+    // The Conversation box posts the same request.
+    async send(prompt) {
+      const response = await fetch(`${origin}/api/${id}/prompts`, {
+        method: 'POST',
+        headers: { origin, 'content-type': 'application/json' },
+        body: JSON.stringify({ prompts: [{ prompt, tag: 'message' }] }),
+      })
+      assert.equal(response.status, 200)
+    },
+    replies: text => json('runtime/state.json').sessions[id].chat
+      .filter(entry => entry.role === 'agent' && entry.text.includes(text)).length,
+    saved: n => json(`feedback-${n}.json`).map(item => item.prompt),
+    block: name => fs.mkdirSync(at(name)),
+    unblock: name => fs.rmdirSync(at(name)),
+    cli: (cmd, arg, env = {}, preload = []) => spawnSync(process.execPath,
+      [...preload, launcher, cmd, dir, ...(arg ? [].concat(arg) : [])],
+      { encoding: 'utf8', timeout: 30000, env: { ...process.env, ...env } }),
+  }
+}
+const proposal = key => ({ key, changes: [['/title', 'A new proposal']], reply: 'Consider this proposal.' })
+const answer = key => ({ key, changes: [], reply: 'Delivery can be retried.' })
+const messages = ({ pending }) => pending?.map(item => item.prompt)
+
+test('a retry returns the saved message before the next one', async t => {
+  const { json, session, send, saved, block, unblock, replies, at } = await review(t)
+  await send(first)
+  block('pending.json')
+  await assert.rejects(session('next', '2'), /EISDIR/)
+  unblock('pending.json')
+  const bytes = fs.readFileSync(at('feedback-1.json'))
+
+  await send(second)
+  const recovered = await session('next', '1')
+  assert.deepEqual(messages(recovered), [first])
+  assert.deepEqual(fs.readFileSync(at('feedback-1.json')), bytes)
+  assert.equal((await session('next', '1')).key, recovered.key)
+
+  await session('reply', answer(recovered.key))
+  assert.deepEqual(messages(await session('next', '2')), [second])
+  assert.deepEqual([saved(1), saved(2)], [[first], [second]])
+  assert.equal(json('state.json').rounds.length, 1)
+  assert.equal(replies('Delivery can be retried.'), 1)
+})
+
+test('a kill after the feedback write keeps the message through every other command', async t => {
+  const { root, at, json, session, opened, send, saved, cli } = await review(t)
+  const kill = root + '/kill.mjs'
+  fs.writeFileSync(kill, `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const rename = fs.renameSync
+fs.renameSync = (from, to) => {
+  rename(from, to)
+  if (String(to).endsWith('/feedback-1.json')) process.kill(process.pid, 'SIGKILL')
+}
+syncBuiltinESMExports()
+`)
+  await send(first)
+  assert.equal(cli('next', '2', {}, ['--import', kill]).signal, 'SIGKILL')
+  const state = fs.readFileSync(at('state.json'))
+
+  const edit = root + '/edit.json'
+  fs.writeFileSync(edit, JSON.stringify(proposal(opened.key)))
+  const refused = cli('revise', edit)
+  assert.equal(refused.status, 1, 'revise accepted a change before the saved message')
+  assert.match(refused.stderr, /run next DIR/)
+  const save = { action: 'save', key: opened.key, brief: 'Another brief.', notes: [] }
+  for (const [cmd, arg] of [['revise', proposal(opened.key)], ['reply', answer(opened.key)],
+    ['preview', proposal(opened.key)], ['writeBrief', save], ['close']])
+    await assert.rejects(session(cmd, arg), /run next DIR/, cmd)
+  assert.deepEqual(fs.readFileSync(at('state.json')), state)
+  assert.match((await session('status')).savedFeedback, /run next DIR/)
+
+  assert.equal((await session('open')).url, opened.url)
+  await send(second)
+  const recovered = await session('next', '1')
+  assert.deepEqual(messages(recovered), [first])
+  assert.equal(recovered.savedFeedback, undefined)
+  await session('reply', answer(recovered.key))
+  assert.deepEqual(messages(await session('next', '2')), [second])
+  assert.deepEqual([saved(1), saved(2)], [[first], [second]])
+  assert.equal(json('state.json').rounds.length, 1)
+})
+
+test('a message saved as the review ends survives reopening', async t => {
+  const { json, at, session, send } = await review(t)
+  await send(first)
+  await session('next', '2')
+  // A kill between the feedback write and the state write leaves the older state.
+  const { pending, ...state } = json('state.json')
+  fs.writeFileSync(at('state.json'), JSON.stringify({ ...state, ended: true }))
+  await assert.rejects(session('close'), /run next DIR/)
+  await session('reopen')
+  assert.deepEqual(messages(await session('next', '1')), [first])
+  fs.writeFileSync(at('state.json'), JSON.stringify({ ...state, ended: true }))
+  assert.deepEqual(messages(await session('next', '1')), [first])
+})
+
+test('conflicting or incomplete feedback is kept for reconciliation', async t => {
+  const { root, dir, at, session, opened, send, cli } = await review(t)
+  await send(first)
+  const file = at('feedback-1.json')
+  const batch = text => JSON.stringify([{ uid: 'item-0', prompt: text, tag: 'message' }])
+  const cases = {
+    'a leftover temporary copy': { '.new': batch(first) },
+    'two copies': { '': batch(first), '.new': batch(second) },
+    'truncated JSON': { '': batch(first).slice(0, -9) },
+    'an empty batch': { '': '[]' },
+    'another shape': { '': JSON.stringify([{ uid: 'item-0', text: first }]) },
+    'repeated items': { '': JSON.stringify([...JSON.parse(batch(first)), ...JSON.parse(batch(second))]) },
+  }
+  for (const [name, copies] of Object.entries(cases)) {
+    const entries = Object.entries(copies).map(([suffix, text]) => [file + suffix, text])
+    for (const [copy, text] of entries) fs.writeFileSync(copy, text)
+    for (const cmd of ['next', 'listen', 'close'])
+      await assert.rejects(session(cmd, cmd === 'close' ? undefined : '1'), error => {
+        for (const [copy] of entries) assert.ok(error.message.includes(copy), `${name}: ${error.message}`)
+        return true
+      }, name)
+    for (const [copy] of entries) assert.ok((await session('status')).savedFeedback.includes(copy), name)
+    for (const [copy, text] of entries) assert.equal(fs.readFileSync(copy, 'utf8'), text, name)
+    if (name === 'two copies') {
+      const { status, stderr } = cli('next', '1')
+      assert.equal(status, 1)
+      assert.ok(stderr.includes(file) && stderr.includes(file + '.new'))
+    }
+    for (const [copy] of entries) fs.rmSync(copy)
+  }
+
+  // A background listener has no output, so status has to explain why it stopped.
+  fs.writeFileSync(file, '[')
+  fs.writeFileSync(root + '/codex', '#!/bin/sh\nexit 1\n', { mode: 0o700 })
+  const env = { PATH: root + path.delimiter + process.env.PATH, CODEX_HOME: root }
+  const live = cli('open', ['--harness', 'codex'], env)
+  assert.equal(live.status, 0, live.stderr)
+  for (let n = 0; n < 100 && fs.existsSync(dir + '/listener.json'); n++) await delay(100)
+  const status = JSON.parse(cli('status').stdout)
+  assert.equal(status.listener, null)
+  assert.ok(status.savedFeedback.includes(file))
+
+  fs.rmSync(file)
+  assert.equal((await session('status')).key, opened.key)
+  assert.deepEqual(messages(await session('next', '2')), [first])
+})
+
+test('publication finishes before an interrupted reply is sent', async t => {
+  const { at, json, session, opened, replies, block, unblock } = await review(t)
+  let { key } = opened
+  // These are the writes from state.json to site/index.html.
+  for (const name of ['current.json', 'handoff.md', 'proposal.md', 'site/snapshot.json', 'site/index.html']) {
+    const title = 'Proposal for ' + name
+    const reply = 'Consider ' + name
+    block(name + '.new')
+    await assert.rejects(session('revise', { key, changes: [['/title', title]], reply }), /EISDIR/)
+    const status = await session('status')
+    assert.match(status.replyPending ?? '', /Pause an active listener.*Conversation.*next DIR/, name)
+    assert.equal(JSON.parse(fs.readFileSync(at('state.json'))).draft.title, title)
+    await assert.rejects(session('next', '1'), /EISDIR/, name)
+    assert.ok(json('state.json').receipt, name)
+    assert.equal(replies(reply), 0, name)
+
+    unblock(name + '.new')
+    const next = await session('next', '1')
+    assert.equal(json('current.json').title, title)
+    assert.equal(json('site/snapshot.json').draft.title, title)
+    for (const file of ['proposal.md', 'site/index.html'])
+      assert.ok(fs.readFileSync(at(file), 'utf8').includes(title), name + ' left ' + file)
+    assert.equal(replies(reply), 1, name)
+    assert.equal(next.replyPending, undefined)
+    key = next.key
+  }
+  const page = fs.statSync(at('site/index.html')).mtimeMs
+  await session('next', '1')
+  assert.equal(fs.statSync(at('site/index.html')).mtimeMs, page, 'an idle poll republished the page')
+
+  block('current.json.new')
+  await assert.rejects(session('revise', proposal(key)), /EISDIR/)
+  unblock('current.json.new')
+  const closed = await session('close')
+  assert.equal(json('current.json').title, 'A new proposal')
+  assert.match(closed.replyPending, /Review ended.*reopen DIR.*next DIR/)
+  assert.equal(replies('Consider this proposal.'), 0)
+  await session('reopen')
+  await session('next', '1')
+  assert.equal(replies('Consider this proposal.'), 1)
+})
+
+test('an interrupted brief save or file reply resumes on the next poll', async t => {
+  const { at, json, session, opened, send, block, unblock } = await review(t)
+  block('current.json.new')
+  await assert.rejects(
+    session('writeBrief', { action: 'save', key: opened.key, brief: 'New brief.', notes: [] }), /EISDIR/)
+  unblock('current.json.new')
+  await session('next', '1')
+  assert.equal(json('site/snapshot.json').brief, 'New brief.')
+
+  await send(first)
+  const { key } = await session('exchange', '1')
+  assert.equal(json('request.json').key, key)
+  block('current.json.new')
+  await assert.rejects(session('reply', answer(key)), /EISDIR/)
+  unblock('current.json.new')
+  await send(second)
+  const request = await session('exchange', '1')
+  assert.deepEqual(messages(request), [second])
+  assert.equal(json('request.json').key, request.key)
+})
+
+for (const [name, blocked] of [['before', 'site/walkthrough.html.new'], ['after', 'current.json.new']]) {
+  test(`a locally handled answer is applied once when interrupted ${name} the state write`, async t => {
+    const { json, session, send, replies, block, unblock } = await review(t)
+    await send('Q1: B')
+    block(blocked)
+    await assert.rejects(session('next', '2'), /EISDIR/)
+    unblock(blocked)
+    await session('next', '1')
+    await session('next', '1')
+    const { draft, rounds, log } = json('state.json')
+    assert.deepEqual([draft.questions[0].answer, rounds.length, log.length], [1, 1, 1])
+    assert.equal(json('current.json').questions[0].answer, 1)
+    assert.equal(json('site/snapshot.json').draft.questions[0].answer, 1)
+    assert.equal(replies('Q1'), 1)
+  })
+}
