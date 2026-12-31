@@ -108,6 +108,7 @@ test('An occupied saved port leaves the review and the occupant unchanged', asyn
     const response = await fetch(`http://127.0.0.1:${port}${address}`, {
       headers: { connection: 'close' }, signal: AbortSignal.timeout(3000),
     })
+    assert.equal(response.status, 200, `${address} returned ${response.status}`)
     return response.text()
   }
   const editorId = async () => {
@@ -188,7 +189,8 @@ test('An occupied saved port leaves the review and the occupant unchanged', asyn
   const servesSavedProposal = async () => {
     const address = new URL(first.url).pathname
     assert.match(await get(address), /<html/)
-    assert.match(await get(address.replace('/session/', '/artifact/') + '/snapshot.json'), /"title":"Saved title"/)
+    const snapshot = JSON.parse(await get(address.replace('/session/', '/artifact/') + '/snapshot.json'))
+    assert.deepEqual([snapshot.draft?.title, snapshot.key], ['Saved title', key])
   }
   for (const [name, occupy] of Object.entries(occupants)) {
     await t.test(name, async () => {
