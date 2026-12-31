@@ -101,6 +101,25 @@ class WorkshopRelease(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in reference.iterdir()), ["zod.tgz"])
             self.assertNotIn(f"{registry}/lavish-axi/-/lavish.tgz", downloads)
 
+    def test_candidate_names_the_new_source_and_is_not_tagged_as_a_release(self):
+        """Matt: "say exactly what has to run where ... to produce the archives and digests\""""
+        tool = runpy.run_path(str(CLI))
+        for platform_key, name in ((("darwin", "arm64"), "workshop-source-f1929ced.tar.gz"),
+                                   (("linux", "x86_64"), "workshop-source-linux-x64-f1929ced.tar.gz"),
+                                   (("linux", "aarch64"), "workshop-source-linux-arm64-f1929ced.tar.gz")):
+            with self.subTest(platform_key):
+                target = tool["TARGETS"][platform_key]
+                fresh = tool["candidate"](target, "f1929ced9c2112055661ae12619644a6ea25d332", "store digest")
+                self.assertEqual(fresh, {**target, "source": name, "store": "store digest",
+                                         "prefix": "candidate-" + target["prefix"]})
+
+    def test_candidate_requires_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, "-I", CLI, directory, Path(directory) / "out", "--source",
+                                     directory, "--candidate"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("--candidate requires --inputs", result.stderr)
+
     def test_fetch_requires_a_source_bundle(self):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run([sys.executable, "-I", CLI, directory, Path(directory) / "out", "--inputs",
