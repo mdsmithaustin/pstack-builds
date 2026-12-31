@@ -115,7 +115,9 @@ The tests also check that the canvas receives the newest startup revision
 when ready and that a late listener clears the waiting banner. Invalid
 canvas data leaves feedback queued with a visible error. Overlapping
 refresh tests cover retries and out-of-order snapshot and diagram reads,
-including retries started after another refresh begins. The refresh warning
+including retries started after another refresh begins. Others check that
+a reconnect or a reply refreshes the snapshot, and that a snapshot from
+another workspace is ignored. The refresh warning
 clears when failed snapshot and diagram reads recover.
 Other warnings, such as a server upgrade, persist independently.
 

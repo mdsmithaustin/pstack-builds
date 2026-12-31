@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { promisify } from 'node:util'
+import { chromium } from 'playwright'
+
+// Set WORKSHOP_LAUNCHER to check a Workshop prepared with the packaged editor.
+const launcher = path.resolve(process.env.WORKSHOP_LAUNCHER || path.join(import.meta.dirname, '../../workshop/workshop.mjs'))
+const exec = promisify(execFile)
+const browser = await chromium.launch({ executablePath: process.env.CHROME })
+test.after(() => browser.close())
+
+const labels = ['/edges/0/action', '/edges/1/action', '/cases/0/steps/0/action']
+
+async function review(t) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'workshop-refresh-'))
+  const dir = path.join(temp, 'review')
+  const run = async (cmd, ...args) => {
+    const { stdout } = await exec(process.execPath, [launcher, cmd, dir, ...args], { timeout: 25000 })
+    return JSON.parse(stdout)
+  }
+  const first = await run('open', path.join(import.meta.dirname, 'example.json'))
+  const page = await browser.newPage()
+  t.after(async () => {
+    await page.close()
+    await run('close')
+    fs.rmSync(temp, { recursive: true, force: true })
+  })
+  page.setDefaultTimeout(6500)
+  const view = {
+    dir, run, page, dropped: [], connections: 0,
+    snapshot: () => JSON.parse(fs.readFileSync(path.join(dir, 'site/snapshot.json'))),
+    async revise(action) {
+      const { key } = await run('open')
+      const edit = path.join(temp, 'edit.json')
+      fs.writeFileSync(edit, JSON.stringify({ key, changes: labels.map(p => [p, action]), reply: 'Rename to ' + action }))
+      await run('revise', edit)
+    },
+    async shows(action, previous) {
+      const graph = page.frameLocator('#artifact').locator('.graph svg')
+      await graph.getByText(action).first().waitFor()
+      assert.equal(await graph.getByText(previous).count(), 0)
+      assert.equal(page.url(), first.url)
+      assert.equal(await page.locator('#chatInput').inputValue(), 'Unsent draft')
+    },
+    // Answer the next snapshot request with another response.
+    async answerOnce(response) {
+      let answered = false
+      await page.route('**/snapshot.json', route => {
+        answered = true
+        return route.fulfill(response)
+      }, { times: 1 })
+      return () => assert.ok(answered, 'The page never requested the snapshot')
+    },
+    // Every snapshot the editor hands to the canvas, in order.
+    async deliveries() {
+      const artifact = await (await page.locator('#artifact').elementHandle()).contentFrame()
+      await artifact.evaluate(() => {
+        window.delivered = []
+        window.addEventListener('message', ({ data }) => {
+          if (data?.type === 'workshop-update') window.delivered.push(data.snapshot)
+        })
+      })
+      return () => artifact.evaluate(() => window.delivered)
+    },
+  }
+  await page.routeWebSocket('**/events/**', socket => {
+    view.connections++
+    view.disconnect = () => socket.close()
+    socket.connectToServer().onMessage(message => {
+      if (!view.dropped.includes(JSON.parse(message).type)) socket.send(message)
+    })
+  })
+  view.load = async () => {
+    await page.goto(first.url)
+    await page.locator('#chatInput').fill('Unsent draft')
+  }
+  view.ready = async () => {
+    await view.load()
+    await view.shows('Retry', 'Resend')
+  }
+  return view
+}
+
+test('ordinary revisions reach the open graph', async t => {
+  const view = await review(t)
+  await view.ready()
+  let previous = 'Retry'
+  for (const action of ['Resend', 'Reconnect', 'Recover']) {
+    await view.revise(action)
+    await view.shows(action, previous)
+    previous = action
+  }
+  assert.equal(view.connections, 1)
+})
+
+test('a reconnect recovers a missed reload and reply', async t => {
+  const view = await review(t)
+  await view.ready()
+  view.dropped = ['reload', 'agent-reply']
+  await view.revise('Reconnect')
+  await view.disconnect()
+  await view.shows('Reconnect', 'Retry')
+  assert.equal(view.connections, 2)
+})
+
+test('a reply alone recovers a missed reload', async t => {
+  const view = await review(t)
+  await view.ready()
+  view.dropped = ['reload']
+  await view.revise('Reconnect')
+  await view.shows('Reconnect', 'Retry')
+  assert.equal(view.connections, 1)
+})
+
+test('one 503 after a reconnect is retried', async t => {
+  const view = await review(t)
+  await view.ready()
+  view.dropped = ['reload', 'agent-reply']
+  await view.revise('Reconnect')
+  const requested = await view.answerOnce({ status: 503 })
+  await view.disconnect()
+  await view.shows('Reconnect', 'Retry')
+  requested()
+})
+
+test('a stale snapshot is ignored', async t => {
+  const view = await review(t)
+  await view.ready()
+  await view.revise('Resend')
+  await view.shows('Resend', 'Retry')
+  const stale = view.snapshot()
+  await view.revise('Reconnect')
+  await view.shows('Reconnect', 'Resend')
+  const delivered = await view.deliveries()
+  const requested = await view.answerOnce({ json: stale })
+  const response = view.page.waitForResponse('**/snapshot.json')
+  await view.disconnect()
+  await response
+  requested()
+  view.dropped = ['reload']
+  await view.revise('Recover')
+  await view.shows('Recover', 'Reconnect')
+  assert.deepEqual((await delivered()).map(s => s.sequence), [view.snapshot().sequence])
+})
+
+test('a snapshot from another workspace neither renders nor hides later revisions', async t => {
+  const view = await review(t)
+  await view.ready()
+  const delivered = await view.deliveries()
+  const own = view.snapshot()
+  const requested = await view.answerOnce({
+    json: { ...own, workspace: crypto.randomUUID(), sequence: own.sequence + 1000 },
+  })
+  view.dropped = ['reload']
+  await view.revise('Reconnect')
+  await view.shows('Reconnect', 'Retry')
+  requested()
+  await view.revise('Recover')
+  await view.shows('Recover', 'Reconnect')
+  assert.deepEqual([...new Set((await delivered()).map(s => s.workspace))], [own.workspace])
+})
+
+test('three revisions reach the open graph after site/ is restored', async t => {
+  const view = await review(t)
+  await view.ready()
+  fs.renameSync(path.join(view.dir, 'site'), path.join(view.dir, '../lost-site'))
+  let previous = 'Retry'
+  for (const action of ['Resend', 'Reconnect', 'Recover']) {
+    await view.revise(action)
+    await view.shows(action, previous)
+    previous = action
+  }
+})
+
+test('a revision saved while the canvas loads is not lost', async t => {
+  const view = await review(t)
+  const release = Promise.withResolvers()
+  const blocked = view.page.waitForRequest('**/app.js*')
+  await view.page.route('**/app.js*', async route => {
+    await release.promise
+    await route.continue()
+  })
+  const loading = view.load()
+  await blocked
+  const response = view.page.waitForResponse('**/snapshot.json')
+  await view.revise('Reconnect')
+  await response
+  release.resolve()
+  await loading
+  await view.shows('Reconnect', 'Retry')
+})

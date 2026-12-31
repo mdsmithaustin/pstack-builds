@@ -399,6 +399,8 @@ def check_workshop(source, archive, env, prefix):
             "Workshop chrome retries a failed diagram read and ignores late revisions",
             "Workshop chrome retries diagrams without changing the accepted write receipt",
             "Workshop chrome retries diagrams without changing the refused write receipt",
+            "Workshop chrome refreshes after a reconnect and on a reply",
+            "Workshop chrome ignores a snapshot from another workspace",
         },
     )
 
