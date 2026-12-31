@@ -60,7 +60,7 @@
 
 --- /dev/null
 +++ b/scripts/workshop.md
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,28 @@
 +# PStack Workshop editor pilot
 +
 +This private package contains a patched Lavish editor. It keeps the
@@ -86,6 +86,9 @@
 +origin before starting the server. The editor uses that origin for session
 +links and accepts its hostname. To allow more hosts, list their names
 +in `LAVISH_AXI_ALLOWED_HOSTS` separated by spaces.
++
++Session pages refuse to load in a frame. To let a reverse proxy decide,
++list its hostnames in `LAVISH_AXI_ALLOW_FRAMING` separated by spaces.
 --- /dev/null
 +++ b/src/workshop-client.js
 @@ -0,0 +1,2 @@
@@ -122,7 +125,19 @@
 -  "First generate an interactive HTML artifact according to user request, then run `lavish-axi <html-file>` so the user can visually review it, annotate elements or selected text, queue prompts, and send feedback back through `lavish-axi poll`.";
 +const DESCRIPTION = "PStack Workshop editor pilot, built from Lavish source.";
  export const POLL_WAKE_PATH_RULES = Object.freeze([
-@@ -146,5 +133,5 @@
+@@ -103,6 +90,7 @@
+   "Keep the reply concise. Only when a longer reply is genuinely necessary, use Markdown structure - blank-line paragraphs, `- ` / `1. ` lists, `## ` headings - so it renders scannably instead of a wall of text, and pass that body with `--agent-reply-file <path>` (`-` reads stdin) so newlines survive quoting.";
+-const USER_REFERENCE_URL = "https://github.com/kunchenguid/lavish-axi/blob/main/docs/reference.md";
+-const ALLOWED_HOSTS_HELP = `See Allowed hosts (${USER_REFERENCE_URL}#allowed-hosts)`;
+-const POLL_AGENT_REPLY_HELP_POINTER = `The Conversation panel's Markdown subset is in the Feedback controls bullet (${USER_REFERENCE_URL}#how-it-works).`;
+-const POLL_AGENT_REPLY_NEXT_POINTER = `The Conversation panel's Markdown subset is in \`lavish-axi poll --help\` and the reference (${USER_REFERENCE_URL}#how-it-works).`;
++const ALLOWED_HOSTS_HELP = "See README's Allowed hosts section";
++const POLL_AGENT_REPLY_HELP_POINTER =
++  "The Conversation panel's Markdown subset is in README's Feedback controls bullet.";
++const POLL_AGENT_REPLY_NEXT_POINTER =
++  "The Conversation panel's Markdown subset is in `lavish-axi poll --help` and README.";
+ const POLL_VALUE_FLAGS = ["--agent-reply", "--agent-reply-file", "--timeout-ms", "--owner"];
+@@ -146,5 +134,5 @@
          "show",
 -        "Lavish review ready",
 +        "PStack Workshop review ready",
@@ -130,7 +145,7 @@
 -        "The artifact is open and Lavish is polling for your feedback.",
 +        "The artifact is open and PStack Workshop is polling for your feedback.",
          "--sound",
-@@ -231,6 +218,6 @@
+@@ -231,6 +219,6 @@
          design: designCommand,
 -        setup: setupCommand,
 +        update: () => {
@@ -140,7 +155,7 @@
 -        export: exportCommand,
 -        share: shareCommand,
          libraries: librariesCommand,
-@@ -301,12 +288,9 @@
+@@ -301,12 +289,9 @@
      help: [
 -      "Run `lavish-axi <html-file>` to open or resume a Lavish Editor session. If the user explicitly ended the session from the browser, this refuses to reopen it and explains why instead of reopening uninvited - pass `--reopen` only when the user asks for further review or something important needs their visual attention",
 -      "Unless the user specifies another location, create HTML artifacts in the current working directory under `.lavish/`",
@@ -156,58 +171,58 @@
        "Run `lavish-axi end <html-file>` to end a session as the agent - ending it this way still allows a plain reopen later. When the user ends it from the browser instead, a later `lavish-axi <html-file>` refuses to reopen it without `--reopen`",
 -      "Run `lavish-axi export <html-file> [--out <path>]` to write a portable copy of the artifact - one HTML file with its LOCAL assets inlined - so it opens with no Lavish server and no sibling files. Remote CDN/font references are left as links, so it needs network to render those. Users can also export from the browser chrome's overflow menu",
 -      "Run `lavish-axi share <html-file> [--private | --password <pw>]` to publish the artifact on ht-ml.app (https://ht-ml.app), a third-party hosting service not part of Lavish, and get back a visitable URL. Shares are PUBLIC by default, so anyone with the link can open them. Pass --private to publish a PRIVATE page behind a password Lavish generates and returns - hand the user that password with the URL and say it is a shared secret anyone they give it to can use; --password <pw> uses one you were already given instead. Local assets are inlined; remote refs load over the network. It also returns a secret update_key that can republish or lock the same URL later - run `lavish-axi share --help` before using it. Users can also publish from the browser chrome's overflow menu",
--      "A request under a hostname Lavish does not answer to (a reverse-proxy name, a LAN IP) gets 403 `forbidden host`. Set `LAVISH_AXI_ALLOWED_HOSTS` in the environment that starts the server, running `lavish-axi stop` first if one is already up. See README's Allowed hosts section for the rules",
-+      "A request under a hostname PStack Workshop does not answer to (a reverse-proxy name, a LAN IP) gets 403 `forbidden host`. Set `LAVISH_AXI_ALLOWED_HOSTS` in the environment that starts the server, running `lavish-axi stop` first if one is already up. See README's Allowed hosts section for the rules",
+-      `A request under a hostname Lavish does not answer to (a reverse-proxy name, a LAN IP) gets 403 \`forbidden host\`. Set \`LAVISH_AXI_ALLOWED_HOSTS\` in the environment that starts the server, running \`lavish-axi stop\` first if one is already up. ${ALLOWED_HOSTS_HELP} for the rules`,
++      `A request under a hostname PStack Workshop does not answer to (a reverse-proxy name, a LAN IP) gets 403 \`forbidden host\`. Set \`LAVISH_AXI_ALLOWED_HOSTS\` in the environment that starts the server, running \`lavish-axi stop\` first if one is already up. ${ALLOWED_HOSTS_HELP} for the rules`,
        "Run `lavish-axi stop` to shut down the background server (it also self-stops when idle or after the last session ends with nothing connected)",
-@@ -314,3 +298,2 @@
+@@ -314,3 +299,2 @@
        DESIGN_SYSTEM_HINT,
 -      "Use lavish-axi when the user asks for a visual artifact, HTML explainer, interactive prototype, review surface, product or technical plan, comparison, report, or browser-based feedback loop",
      ],
-@@ -347,3 +330,3 @@
+@@ -347,3 +331,3 @@
    const selfPaintPrefix = selfPaintWarning
 -    ? `First fix the unpainted page surface flagged in self_paint_warning and save - Lavish live-reloads the artifact automatically, so you do not need to re-run \`lavish-axi ${file}\`. `
 +    ? `First fix the unpainted page surface flagged in self_paint_warning and save - PStack Workshop live-reloads the artifact automatically, so you do not need to re-run \`lavish-axi ${file}\`. `
      : "";
-@@ -352,3 +335,3 @@
+@@ -352,3 +336,3 @@
    const networkPrefix = networkWarning
 -    ? "Lavish could not serve every address it was asked to (see network_warning): when you next message the user, tell them, because review links at that address will not load until it clears. "
 +    ? "PStack Workshop could not serve every address it was asked to (see network_warning): when you next message the user, tell them, because review links at that address will not load until it clears. "
      : "";
-@@ -358,3 +341,3 @@
+@@ -358,3 +342,3 @@
      ...(selfPaintWarning ? { self_paint_warning: selfPaintWarning } : {}),
 -    next_step: `${networkPrefix}${selfPaintPrefix}Do not respond to the user just yet. Now you must run \`lavish-axi poll ${file}\`. This command long-polls until the user sends feedback, ends the session, or leaves every review window disconnected past the reconnect grace period, and it stays silent the whole time - that is normal, never kill it. Layout issues the browser detects do not return this poll; they wait in the user's Layout issues inbox until the user queues them, then arrive as an ordinary tag "layout-warnings" prompt. Do not pass --timeout-ms during normal agent use. ${pollExecutionGuidance({ agent })} After applying feedback, run \`lavish-axi poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms to show a concise response in Lavish Editor and keep waiting for more feedback. If instead you are handing back a result without starting another long-poll, run \`lavish-axi reply ${file} --agent-reply "<message for the user>"\` to get an acceptance receipt. ${POLL_AGENT_REPLY_RULE} ${POLL_AGENT_REPLY_NEXT_POINTER} If the user ends the session, stop polling and do not reopen it by re-running \`lavish-axi ${file}\` unless the user asks for further review or something genuinely important needs their visual attention - deliver routine updates directly in this conversation instead. When reopening is warranted, run \`lavish-axi ${file} --reopen\`.`,
 +    next_step: `${networkPrefix}${selfPaintPrefix}Do not respond to the user just yet. Now you must run \`lavish-axi poll ${file}\`. This command long-polls until the user sends feedback, ends the session, or leaves every review window disconnected past the reconnect grace period, and it stays silent the whole time - that is normal, never kill it. Do not pass --timeout-ms during normal agent use. ${pollExecutionGuidance({ agent })} After applying feedback, run \`lavish-axi poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms to show a concise response in PStack Workshop and keep waiting for more feedback. If instead you are handing back a result without starting another long-poll, run \`lavish-axi reply ${file} --agent-reply "<message for the user>"\` to get an acceptance receipt. ${POLL_AGENT_REPLY_RULE} ${POLL_AGENT_REPLY_NEXT_POINTER} If the user ends the session, stop polling and do not reopen it by re-running \`lavish-axi ${file}\` unless the user asks for further review or something genuinely important needs their visual attention - deliver routine updates directly in this conversation instead. When reopening is warranted, run \`lavish-axi ${file} --reopen\`.`,
    };
-@@ -370,3 +353,3 @@
+@@ -370,3 +354,3 @@
      ...(networkWarning ? { network_warning: networkWarning } : {}),
 -    next_step: `The user explicitly ended this Lavish Editor session from the browser, so \`lavish-axi ${file}\` did not reopen it. Do not reopen unless the user asks for further review or something genuinely important needs their visual attention - deliver routine updates directly in this conversation instead. When reopening is warranted, run \`lavish-axi ${file} --reopen\`.`,
 +    next_step: `The user explicitly ended this PStack Workshop session from the browser, so \`lavish-axi ${file}\` did not reopen it. Do not reopen unless the user asks for further review or something genuinely important needs their visual attention - deliver routine updates directly in this conversation instead. When reopening is warranted, run \`lavish-axi ${file} --reopen\`.`,
    };
-@@ -493,3 +476,3 @@
+@@ -493,3 +477,3 @@
      if (response.code === "LISTENER_REPLACED") {
 -      throw new AxiError("Lavish Editor poll listener was replaced by a takeover", "LISTENER_REPLACED", [
 +      throw new AxiError("PStack Workshop poll listener was replaced by a takeover", "LISTENER_REPLACED", [
          `Re-run lavish-axi poll ${absolute} only if you intend to take over listening`,
-@@ -541,3 +524,3 @@
+@@ -541,3 +525,3 @@
      reply: { file, status: "sent" },
 -    next_step: `Lavish Editor accepted the reply for ${file} and is no longer showing Working. Run \`lavish-axi poll ${file}\` when you are ready to wait for more feedback.`,
 +    next_step: `PStack Workshop accepted the reply for ${file} and is no longer showing Working. Run \`lavish-axi poll ${file}\` when you are ready to wait for more feedback.`,
    };
-@@ -548,3 +531,2 @@
+@@ -548,3 +532,2 @@
      `[lavish-axi] Long-polling for user feedback on ${file}. This stays silent until the user sends feedback, ends the session, or leaves every review window disconnected past the reconnect grace period - leave it running. ` +
 -    `Detected layout issues do NOT return this poll: they wait in the user's Layout issues inbox until the user queues them as ordinary feedback. ` +
      `If it gets killed or times out before feedback arrives, re-run \`lavish-axi poll ${file}\` - feedback remains queued until delivery. Poll delivery consumes the response, so read it completely.`
-@@ -595,3 +577,3 @@
+@@ -595,3 +578,3 @@
    if (response.status === "missing") {
 -    throw new AxiError("No active Lavish Editor session for this file", "NOT_FOUND", [
 +    throw new AxiError("No active PStack Workshop session for this file", "NOT_FOUND", [
        `Run \`lavish-axi ${file}\` first`,
-@@ -625,3 +607,3 @@
+@@ -625,3 +608,3 @@
        next_step:
 -        "The Lavish review window was closed or disconnected. The session remains open and resumable; ask the user whether they want to reopen it or end the session. Do not reopen or end it without their direction.",
 +        "The PStack Workshop review window was closed or disconnected. The session remains open and resumable; ask the user whether they want to reopen it or end the session. Do not reopen or end it without their direction.",
      };
-@@ -637,6 +619,3 @@
+@@ -637,6 +620,3 @@
    const whiteboardNote = prompts.some((prompt) => prompt && prompt.tag === "whiteboard")
 -    ? `This feedback includes whiteboard edits (tag "whiteboard"): read the edit summary in the prompt text first, and only when it is not enough, open the target's scenePath (.excalidraw scene JSON) or previewPath (PNG) local files for detail. The artifact's Mermaid source stays authoritative - apply the edits by updating the Mermaid text in ${file} (Lavish live-reloads it); never try to write the .excalidraw scene back. `
 -    : "";
@@ -215,47 +230,43 @@
 -    ? `This feedback includes layout issues the user selected from the Lavish Layout issues inbox (tag "layout-warnings"): the target lists the exact warning ids and targets. Apply every listed fix in one pass before saving so the user's review refreshes once. Queueing is a repair request, not a resolution - Lavish only marks a warning resolved after a newer artifact load and a complete check at the same viewport no longer detects it. `
 +    ? `This feedback includes whiteboard edits (tag "whiteboard"): read the edit summary in the prompt text first, and only when it is not enough, open the target's scenePath (.excalidraw scene JSON) or previewPath (PNG) local files for detail. The artifact's Mermaid source stays authoritative - apply the edits by updating the Mermaid text in ${file} (PStack Workshop live-reloads it); never try to write the .excalidraw scene back. `
      : "";
-@@ -649,3 +628,3 @@
+@@ -649,3 +629,3 @@
          ? endedBy === "user"
 -          ? `${count} fatal artifact failure${count === 1 ? "" : "s"} arrived alongside this final feedback - the review surface itself could not be used. Repair ${file}, then open it directly and confirm it renders without reopening this ended Lavish session. `
 +          ? `${count} fatal artifact failure${count === 1 ? "" : "s"} arrived alongside this final feedback - the review surface itself could not be used. Repair ${file}, then open it directly and confirm it renders without reopening this ended PStack Workshop session. `
            : `${count} fatal artifact failure${count === 1 ? "" : "s"} arrived alongside this final feedback - the review surface itself could not be used. Repair ${file}, then run \`lavish-axi ${file}\` to open a fresh session. `
-@@ -657,5 +636,5 @@
+@@ -657,5 +637,5 @@
            : ` Only run \`lavish-axi ${file} --reopen\` if the user explicitly asks for further review or something genuinely important needs their visual attention.`;
 -      return `${failureNote}${layoutNote}${whiteboardNote}${attachmentNote}This was the last feedback before the user ended the session. Stop polling ${file} and do not reopen it - deliver any remaining updates directly in this conversation instead.${reopenNote}`;
--    }
--    return `${failureNote}${layoutNote}${whiteboardNote}${attachmentNote}This was the last feedback before the Lavish Editor session ended. Stop polling ${file}. Deliver any remaining updates directly in this conversation, or run \`lavish-axi ${file}\` to open a fresh session if the user needs further visual review.`;
 +      return `${failureNote}${whiteboardNote}${attachmentNote}This was the last feedback before the user ended the session. Stop polling ${file} and do not reopen it - deliver any remaining updates directly in this conversation instead.${reopenNote}`;
-+    }
+     }
+-    return `${failureNote}${layoutNote}${whiteboardNote}${attachmentNote}This was the last feedback before the Lavish Editor session ended. Stop polling ${file}. Deliver any remaining updates directly in this conversation, or run \`lavish-axi ${file}\` to open a fresh session if the user needs further visual review.`;
 +    return `${failureNote}${whiteboardNote}${attachmentNote}This was the last feedback before the PStack Workshop session ended. Stop polling ${file}. Deliver any remaining updates directly in this conversation, or run \`lavish-axi ${file}\` to open a fresh session if the user needs further visual review.`;
    }
-@@ -663,8 +642,5 @@
+@@ -663,8 +643,5 @@
      count > 0 ? artifactFailuresPrefix(file, artifactFailures) : `Apply the requested changes to ${file}. `;
 -  return `${prefix}${layoutNote}${whiteboardNote}${attachmentNote}Do not respond to the user just yet. If you are continuing to wait for feedback, run \`lavish-axi poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms to reply and keep polling. If instead you are handing back a result without starting another long-poll, run \`lavish-axi reply ${file} --agent-reply "<message for the user>"\` to post it and receive an acceptance receipt. ${POLL_AGENT_REPLY_RULE} ${POLL_AGENT_REPLY_NEXT_POINTER} The poll waits silently until the user sends more feedback, ends the session, or leaves every review window disconnected past the reconnect grace period - never kill it. ${pollExecutionGuidance({ agent })}`;
--}
--
++  return `${prefix}${whiteboardNote}${attachmentNote}Do not respond to the user just yet. If you are continuing to wait for feedback, run \`lavish-axi poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms to reply and keep polling. If instead you are handing back a result without starting another long-poll, run \`lavish-axi reply ${file} --agent-reply "<message for the user>"\` to post it and receive an acceptance receipt. ${POLL_AGENT_REPLY_RULE} ${POLL_AGENT_REPLY_NEXT_POINTER} The poll waits silently until the user sends more feedback, ends the session, or leaves every review window disconnected past the reconnect grace period - never kill it. ${pollExecutionGuidance({ agent })}`;
+ }
+
 -// The narrow fatal path. Ordinary layout findings never reach the poll: they wait in the user's
 -// Layout issues inbox. Only failures that make the review itself unusable - the artifact document
 -// not being servable, or one of its own local assets failing to load - arrive without user action.
-+  return `${prefix}${whiteboardNote}${attachmentNote}Do not respond to the user just yet. If you are continuing to wait for feedback, run \`lavish-axi poll ${file} --agent-reply "<message for the user>"\` without --timeout-ms to reply and keep polling. If instead you are handing back a result without starting another long-poll, run \`lavish-axi reply ${file} --agent-reply "<message for the user>"\` to post it and receive an acceptance receipt. ${POLL_AGENT_REPLY_RULE} ${POLL_AGENT_REPLY_NEXT_POINTER} The poll waits silently until the user sends more feedback, ends the session, or leaves every review window disconnected past the reconnect grace period - never kill it. ${pollExecutionGuidance({ agent })}`;
-+}
-+
  function artifactFailuresPrefix(file, artifactFailures) {
-@@ -676,3 +652,3 @@
+@@ -676,3 +653,3 @@
      .join("; ");
 -  return `${count} fatal artifact failure${plural} detected - the review surface could not be used (${details}). Repair ${file} so it renders with all of its local assets, then re-check in the browser. Lavish live-reloads the artifact automatically after you save, so you do not need to re-run \`lavish-axi ${file}\` for this. `;
 +  return `${count} fatal artifact failure${plural} detected - the review surface could not be used (${details}). Repair ${file} so it renders with all of its local assets, then re-check in the browser. PStack Workshop live-reloads the artifact automatically after you save, so you do not need to re-run \`lavish-axi ${file}\` for this. `;
  }
-@@ -681,5 +657,5 @@
+@@ -681,5 +658,5 @@
    if (endedBy === "user") {
 -    return `The user ended this Lavish Editor session. Stop polling ${file} - do not run \`lavish-axi ${file}\` to reopen it. Deliver any remaining updates directly in this conversation instead. Only reopen with \`lavish-axi ${file} --reopen\` if the user explicitly asks for further review or something genuinely important needs their visual attention.`;
--  }
--  return `This Lavish Editor session for ${file} has ended. Stop polling. Deliver any remaining updates directly in this conversation, or run \`lavish-axi ${file}\` to open a fresh session if the user needs further visual review.`;
 +    return `The user ended this PStack Workshop session. Stop polling ${file} - do not run \`lavish-axi ${file}\` to reopen it. Deliver any remaining updates directly in this conversation instead. Only reopen with \`lavish-axi ${file} --reopen\` if the user explicitly asks for further review or something genuinely important needs their visual attention.`;
-+  }
+   }
+-  return `This Lavish Editor session for ${file} has ended. Stop polling. Deliver any remaining updates directly in this conversation, or run \`lavish-axi ${file}\` to open a fresh session if the user needs further visual review.`;
 +  return `This PStack Workshop session for ${file} has ended. Stop polling. Deliver any remaining updates directly in this conversation, or run \`lavish-axi ${file}\` to open a fresh session if the user needs further visual review.`;
  }
-@@ -1361,261 +1337,2 @@
+@@ -1361,261 +1338,2 @@
 
 -async function setupCommand(args) {
 -  if (args.length !== 1 || (args[0] !== "hooks" && args[0] !== "plugin")) {
@@ -517,82 +528,82 @@
 -}
 -
  export function resolveHookHomeDir(env = process.env, fallback = os.homedir()) {
-@@ -1752,3 +1469,3 @@
+@@ -1752,3 +1470,3 @@
    if (!isHtmlPath(file)) {
 -    throw new AxiError("Lavish Editor expects an HTML file", "VALIDATION_ERROR", ["Run `lavish-axi <html-file>`"]);
 +    throw new AxiError("PStack Workshop expects an HTML file", "VALIDATION_ERROR", ["Run `lavish-axi <html-file>`"]);
    }
-@@ -1797,3 +1514,3 @@
+@@ -1797,3 +1515,3 @@
    return new AxiError(
 -    `Port ${port} is served by another Lavish installation at ${foreign.host} (state directory ${dir})`,
 +    `Port ${port} is served by another PStack Workshop installation at ${foreign.host} (state directory ${dir})`,
      "SERVER_ERROR",
-@@ -1957,3 +1674,3 @@
+@@ -1957,3 +1675,3 @@
      if (!(await canControlServerOnPort(baseUrl, existing, listenerMatchesLavish))) {
 -      throw new AxiError(`Port ${port} is occupied by a non-Lavish server`, "SERVER_ERROR", [
 +      throw new AxiError(`Port ${port} is occupied by a non-PStack Workshop server`, "SERVER_ERROR", [
          `Stop the process using port ${port}, or set LAVISH_AXI_PORT to another port`,
-@@ -2036,3 +1753,3 @@
+@@ -2036,3 +1754,3 @@
    if (unidentified) throw unidentifiedListenerError(unidentified);
 -  throw new AxiError("Lavish Editor server did not start", "SERVER_ERROR", [
 +  throw new AxiError("PStack Workshop server did not start", "SERVER_ERROR", [
      `Run \`lavish-axi server --port ${port}\` to inspect server startup`,
-@@ -2043,3 +1760,3 @@
+@@ -2043,3 +1761,3 @@
    return new AxiError(
 -    `The Lavish server on port ${port} does not serve ${missingHosts.join(", ")}, and replacing it did not stick`,
 +    `The PStack Workshop server on port ${port} does not serve ${missingHosts.join(", ")}, and replacing it did not stick`,
      "SERVER_ERROR",
-@@ -2239,3 +1956,3 @@
+@@ -2239,3 +1957,3 @@
    return new AxiError(
 -    `The server at ${host} did not shut down, and no Lavish process listening there could be identified`,
 +    `The server at ${host} did not shut down, and no PStack Workshop process listening there could be identified`,
      "SERVER_ERROR",
-@@ -2334,3 +2051,3 @@
+@@ -2334,3 +2052,3 @@
        const error = new AxiError(
 -        `${payload.error || `Lavish Editor request failed: ${response.status}`}${holderDetail}`,
 +        `${payload.error || `PStack Workshop request failed: ${response.status}`}${holderDetail}`,
          payload.code,
-@@ -2341,3 +2058,3 @@
+@@ -2341,3 +2059,3 @@
      }
 -    throw new AxiError(`Lavish Editor request failed: ${response.status}`, "SERVER_ERROR");
 +    throw new AxiError(`PStack Workshop request failed: ${response.status}`, "SERVER_ERROR");
    }
-@@ -2363,3 +2080,3 @@
+@@ -2363,3 +2081,3 @@
    if (!response.ok) {
 -    throw new AxiError(`Lavish Editor request failed: ${response.status}`, "SERVER_ERROR");
 +    throw new AxiError(`PStack Workshop request failed: ${response.status}`, "SERVER_ERROR");
    }
-@@ -2400,3 +2117,3 @@
+@@ -2400,3 +2118,3 @@
    if (response.status === 404) {
 -    throw new AxiError("No active Lavish Editor session for this file", "NOT_FOUND", [
 +    throw new AxiError("No active PStack Workshop session for this file", "NOT_FOUND", [
        `Run \`lavish-axi ${file}\` first`,
-@@ -2405,3 +2122,3 @@
+@@ -2405,3 +2123,3 @@
    if (response.status === 409 && payload?.status === "ended") {
 -    throw new AxiError("Lavish Editor session has ended; reply was not sent", "SESSION_ENDED", [
 +    throw new AxiError("PStack Workshop session has ended; reply was not sent", "SESSION_ENDED", [
        createEndedNextStep(file, payload.ended_by),
-@@ -2410,3 +2127,3 @@
+@@ -2410,3 +2128,3 @@
    if (!response.ok || payload?.status !== "sent") {
 -    throw new AxiError(`Lavish Editor did not accept the agent reply (${response.status})`, "SERVER_ERROR", [
 +    throw new AxiError(`PStack Workshop did not accept the agent reply (${response.status})`, "SERVER_ERROR", [
        `Confirm the session is open with \`lavish-axi ${file}\`, then re-run \`lavish-axi reply ${file}\``,
-@@ -2419,3 +2136,3 @@
+@@ -2419,3 +2137,3 @@
    return new AxiError(
 -    `Lavish Editor did not confirm the agent reply within ${timeoutMs}ms, so acceptance is unknown`,
 +    `PStack Workshop did not confirm the agent reply within ${timeoutMs}ms, so acceptance is unknown`,
      "SERVER_ERROR",
-@@ -2513,3 +2230,3 @@
+@@ -2513,3 +2231,3 @@
   */
 -async function readAgentReplyStream(stream, tooLargeHelp) {
 +export async function readAgentReplyStream(stream, tooLargeHelp) {
    const chunks = [];
-@@ -2640,3 +2357,3 @@
+@@ -2640,3 +2358,3 @@
  function createTopLevelHelp({ agent = "generic" } = {}) {
 -  return `lavish-axi - Lavish Editor AXI\n\nUsage:\n  lavish-axi\n  lavish-axi <html-file> [--no-open] [--no-gate] [--reopen]\n  lavish-axi poll <html-file> [--owner <label>] [--takeover] [--agent-reply "..."] [--agent-reply-file <path>]\n  lavish-axi reply <html-file> (--agent-reply "..." | --agent-reply-file <path>)\n  lavish-axi end <html-file>\n  lavish-axi export <html-file> [--out <path>]\n  lavish-axi share <html-file> [--private | --password <pw>] [--token <t>]\n  lavish-axi share <html-file> --site <site_id> --update-key <key> [--private | --password <pw>]\n  lavish-axi share --unpublish --site <site_id> --update-key <key>\n  lavish-axi stop\n  lavish-axi playbook [playbook_id]\n  lavish-axi design\n  lavish-axi libraries [--search <text>] [--library <id>]\n  lavish-axi setup hooks\n  lavish-axi setup plugin\n\n${DESIGN_SYSTEM_HINT}\n\nNote: poll long-polls until the user sends feedback, ends the session, or leaves every review window disconnected past the reconnect grace period, staying silent while it waits - never kill it. Layout issues the browser detects are passive: they collect in the user's Layout issues inbox in the Lavish top bar and reach the agent only when the user selects them and queues the fixes, as an ordinary tag "layout-warnings" prompt. Do not pass --timeout-ms during normal agent use; it is for tests and debugging only. ${pollExecutionGuidance({ agent })} ${POLL_SEND_AND_END_RULE} Use \`lavish-axi reply\` when handing a result back without waiting for more feedback: it exits 0 only after the server accepts the reply, so the board stops showing Working. \`poll --agent-reply\` posts a reply and then keeps waiting.\n\n`;
 +  return `lavish-axi - PStack Workshop AXI\n\nUsage:\n  lavish-axi\n  lavish-axi <html-file> [--no-open] [--no-gate] [--reopen]\n  lavish-axi poll <html-file> [--owner <label>] [--takeover] [--agent-reply "..."] [--agent-reply-file <path>]\n  lavish-axi reply <html-file> (--agent-reply "..." | --agent-reply-file <path>)\n  lavish-axi end <html-file>\n  lavish-axi stop\n  lavish-axi playbook [playbook_id]\n  lavish-axi design\n  lavish-axi libraries [--search <text>] [--library <id>]\n\n${DESIGN_SYSTEM_HINT}\n\nNote: poll long-polls until the user sends feedback, ends the session, or leaves every review window disconnected past the reconnect grace period, staying silent while it waits - never kill it. Do not pass --timeout-ms during normal agent use; it is for tests and debugging only. ${pollExecutionGuidance({ agent })} ${POLL_SEND_AND_END_RULE} Use \`lavish-axi reply\` when handing a result back without waiting for more feedback: it exits 0 only after the server accepts the reply, so the board stops showing Working. \`poll --agent-reply\` posts a reply and then keeps waiting.\n\n`;
  }
-@@ -2645,12 +2362,10 @@
+@@ -2645,12 +2363,10 @@
    return {
 -    open: `Usage: lavish-axi <html-file> [--no-open] [--no-gate] [--reopen]\n\nOpen or resume a Lavish Editor review session for an HTML artifact. Use --no-open when you need to ensure the server/session exists without opening another browser window. Use --no-gate to skip the open-time layout curtain for this browser open. If the user explicitly ended the session from the browser, this refuses to reopen it and returns guidance instead - pass --reopen to force it open when the user asks for further review or something important needs their visual attention. Sessions ended by the agent (\`lavish-axi end\`) reopen normally without the flag.\n`,
 -    poll: `Usage: lavish-axi poll <html-file> [--owner <label>] [--takeover] [--agent-reply "..."] [--agent-reply-file <path>]\n\nThis command exclusively long-polls for queued user prompts. Pass --owner <label> to make the active listener visible in session listings; --takeover displaces an existing listener, which receives LISTENER_REPLACED. A second poll without --takeover fails with LISTENER_ACTIVE instead of silently returning waiting.\n\nThis command long-polls indefinitely for queued user prompts. It stays silent while it waits - that is normal, never kill it. Browser-detected layout issues do NOT return this poll: they are filed passively in the user's Layout issues inbox and arrive as an ordinary tag "layout-warnings" prompt only after the user selects them and queues the fixes. Warning lifecycle: an issue stays unresolved and counted while queued, becomes recurring if a newer artifact revision still shows it, and is resolved only after a newer artifact load plus a complete diagnostic pass at the same viewport no longer detects it. A failed or incomplete pass preserves it as unverified rather than clearing it. The only response that arrives without user action is artifact_failures - a fatal failure that made the review surface itself unusable. Do not pass --timeout-ms during normal agent use; it is for tests and debugging only. In a Herdr-managed pane, set LAVISH_AXI_HERDR_CHIME=1 to request attention when the poll has entered its waiting state; unset it or use any other value to keep the current silent behavior. Notification failures never interrupt the poll. ${pollExecutionGuidance({ agent })} Use --agent-reply after applying prior feedback to display a concise response in Lavish Editor before waiting again. When you are handing a result back and are not about to long-poll, run \`lavish-axi reply <html-file> --agent-reply "..."\` instead: that command exits 0 only after the server accepts the reply, so the board stops showing Working without this poll staying open. ${POLL_AGENT_REPLY_RULE} ${POLL_AGENT_REPLY_HELP_POINTER} Do not combine --agent-reply with --agent-reply-file.\n\nExamples:\n  lavish-axi poll report.html --agent-reply "Renamed the payment step."\n  lavish-axi poll report.html --agent-reply-file reply.md\n  lavish-axi poll report.html --agent-reply-file -\n\n${POLL_SEND_AND_END_RULE}\n`,
@@ -614,16 +625,16 @@
      setup: `Usage: lavish-axi setup hooks\n       lavish-axi setup plugin\n\nhooks: install or repair agent SessionStart hooks for lavish-axi ambient context in Claude Code, Codex, OpenCode, and GitHub Copilot CLI. Restart your agent session afterward to receive the context. This is the primary integration - it carries live session state.\n\nplugin: register the installed lavish-axi package as an Agent Plugin (agent-plugins.org) in VS Code, Cursor, and GitHub Copilot CLI. The installed package directory is itself the plugin root, so nothing is downloaded and no marketplace is involved. Reload each client afterward. Codex users should use \`setup hooks\` instead.\n\nBoth actions are explicit opt-in, idempotent, and repair a stale path after a reinstall.\n`,
 --- a/src/artifact-sdk.js
 +++ b/src/artifact-sdk.js
-@@ -1309,3 +1309,3 @@
+@@ -1317,3 +1317,3 @@
      if (options.element) rememberQueuedAnchor(item, options.element);
 -    postArtifactMessage("lavish:queuePrompt", { prompt: item });
 +    postArtifactMessage("lavish:queuePrompt", { prompt: item, sendNow: options.sendNow === true });
    }
-@@ -2376,3 +2376,2 @@
+@@ -2384,3 +2384,2 @@
              : "Tell the agent what to change about this element...";
 -    const sendNowHint = isApplePlatform() ? "⌘" : "Ctrl";
      card.innerHTML =
-@@ -2389,6 +2388,3 @@
+@@ -2397,6 +2396,3 @@
        '" multiple hidden></div>' +
 -      '<div class="lavish-hint">Enter to queue &middot; ' +
 -      sendNowHint +
@@ -631,7 +642,7 @@
 -      '</div><div class="lavish-row"><button class="lavish-cancel" type="button">Cancel</button><button class="lavish-send" type="button">Queue</button></div>';
 +      '<div class="lavish-hint">Enter to send &middot; Shift+Enter for a new line</div><div class="lavish-row"><button class="lavish-cancel" type="button">Cancel</button><button class="lavish-cancel lavish-queue" type="button">Queue</button><button class="lavish-send" type="button">Send</button></div>';
      root.appendChild(card);
-@@ -2471,10 +2467,3 @@
+@@ -2479,10 +2475,3 @@
 
 -    // Try to queue the card. Returns true only if a prompt was actually queued, so
 -    // the caller knows whether a follow-up "send now" should fire. Gates on any
@@ -643,12 +654,12 @@
 -    function tryQueue() {
 +    function submitPin(sendNow) {
        if (attachments.hasPending()) {
-@@ -2493,3 +2482,3 @@
+@@ -2501,3 +2490,3 @@
        if (prompt || readyAttachments.length) {
 -        queuePrompt(prompt, { ...c, queueKey: "", attachments: readyAttachments });
 +        queuePrompt(prompt, { ...c, queueKey: "", sendNow, attachments: readyAttachments });
          rememberQueuedAnchor(c, target);
-@@ -2501,5 +2490,4 @@
+@@ -2509,5 +2498,4 @@
      cancelButton.onclick = closeCard;
 -    sendButton.onclick = () => {
 -      tryQueue();
@@ -656,7 +667,7 @@
 +    /** @type {HTMLButtonElement} */ (card.querySelector(".lavish-queue")).onclick = () => submitPin(false);
 +    sendButton.onclick = () => submitPin(true);
      textarea.addEventListener("keydown", (event) => {
-@@ -2508,6 +2496,3 @@
+@@ -2516,6 +2504,3 @@
          event.preventDefault();
 -        const sendNow = (event.ctrlKey || event.metaKey) && (!!textarea.value.trim() || attachments.hasReady());
 -        const queued = tryQueue();
@@ -664,13 +675,13 @@
 -        if (queued && sendNow) sendQueuedPrompts();
 +        submitPin(true);
        } else if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
-@@ -2780,2 +2765,3 @@
+@@ -2788,2 +2773,3 @@
    // nothing, so a reload that removed the registry clears a stale legend.
 +  window.addEventListener("workshop-updated", reportArtifactRevisions);
    function reportArtifactRevisions() {
 --- a/src/chrome.css
 +++ b/src/chrome.css
-@@ -2058 +2058,5 @@
+@@ -2063 +2063,5 @@
  }
 +
 +:root{--sage-900:#162844;--sage-700:#29437a;--sage-300:#a6c3ff;--brass-500:#94b7ff;--brass-400:#bfd4ff;--cream-100:#f4f7fc;--font-serif:var(--font-sans);--ink-900:#101923;--ink-800:#14202e;--ink-700:#192737}
@@ -678,7 +689,7 @@
 +.bar .brand .brand-mark{font:650 16px var(--font-sans);letter-spacing:-.02em}
 --- a/src/chrome-client.js
 +++ b/src/chrome-client.js
-@@ -131,26 +131,2 @@
+@@ -132,26 +132,2 @@
  const copySnapshotButton = /** @type {HTMLButtonElement} */ (document.getElementById("copySnapshot"));
 -const exportArtifactButton = /** @type {HTMLButtonElement} */ (document.getElementById("exportArtifact"));
 -const shareArtifactButton = /** @type {HTMLButtonElement} */ (document.getElementById("shareArtifact"));
@@ -705,7 +716,7 @@
 -const copyUpdateKeyButton = /** @type {HTMLButtonElement} */ (document.getElementById("copyUpdateKey"));
 -const copyShareSiteIdButton = /** @type {HTMLButtonElement} */ (document.getElementById("copyShareSiteId"));
  const endButton = /** @type {HTMLButtonElement} */ (document.getElementById("end"));
-@@ -201,3 +177,8 @@
+@@ -202,3 +178,8 @@
  let ended = false;
 -let agentPresence = "waiting";
 +let agentPresence = "waiting",
@@ -715,7 +726,7 @@
 +  readyFrame,
 +  canvasContext;
  const layoutGateEnabled = sessionData.layoutGateEnabled !== false;
-@@ -310,10 +291,10 @@
+@@ -311,10 +292,10 @@
  const SEND_STALLED_COPY =
 -  "Still trying to send. Your feedback is saved in this tab. Keep this tab open while Lavish catches up, and check that the server is running.";
 +  "Still trying to send. Your feedback is saved in this tab. Keep this tab open while PStack Workshop catches up, and check that the server is running.";
@@ -731,12 +742,12 @@
 -  "Lavish did not answer the check, so this page cannot tell whether it is running. Try again in a moment.";
 +  "PStack Workshop did not answer the check, so this page cannot tell whether it is running. Try again in a moment.";
  let artifactLoadToken = "";
-@@ -624,3 +605,3 @@
+@@ -628,3 +609,3 @@
      anchorHtml(promptAnchor(prompt)) +
 -    userBubbleTextHtml(prompt, prompt.prompt) +
 +    userBubbleTextHtml(prompt, String(prompt.prompt || "").split("\n\nContext data:\n")[0]) +
      bubbleAttachmentsHtml(prompt) +
-@@ -922,3 +903,8 @@
+@@ -926,3 +907,8 @@
      anchorHtml(entry.anchor) +
 -    userBubbleTextHtml(entry, entry.text) +
 +    userBubbleTextHtml(
@@ -746,17 +757,17 @@
 +        .split("\n\nContext data:\n")[0],
 +    ) +
      bubbleAttachmentsHtml(entry) +
-@@ -934,3 +920,3 @@
+@@ -938,3 +924,3 @@
  // and time as `title` and `aria-label`, so hover and screen readers both say the word.
 -const RECEIPT_EMOJI = { Seen: "\u{1F440}", Working: "\u{1F6E0}️", Done: "✅" };
 +const RECEIPT_EMOJI = { Seen: "\u{1F440}", Working: "\u{1F6E0}️", Done: "✓" };
 
-@@ -965,3 +951,3 @@
+@@ -969,3 +955,3 @@
    if (agentPresence === "listening") return "Delivering";
 -  return "Agent is busy; delivered on its next poll";
 +  return "Queued while the agent works";
  }
-@@ -1139,3 +1125,26 @@
+@@ -1143,3 +1129,26 @@
 
 +let waitingTimer,
 +  presenceVersion = 0;
@@ -783,47 +794,46 @@
 +}
 +function renderPresence(state) {
    agentPresence = state === "listening" || state === "external" || state === "working" ? state : "waiting";
-@@ -1157,3 +1166,4 @@
+@@ -1161,3 +1170,4 @@
      workingBubble.className = "bubble agent agent-working";
 -    workingBubble.innerHTML = '<span class="spinner"></span><span>Working...</span>';
 +    workingBubble.innerHTML =
 +      '<span class="spinner"></span><span>Updating the design… You can add another message.</span>';
      chatLog.appendChild(workingBubble);
-@@ -1172,8 +1182,9 @@
+@@ -1176,8 +1186,9 @@
  function chromeOutdatedCopy(reason) {
 -  if (reason === "upgrade") return "Lavish was updated. This page is running the previous version.";
 +  if (reason === "workshop-refresh") return "Refresh to load the workshop update.";
 +  if (reason === "upgrade") return "PStack Workshop was updated. This page is running the previous version.";
    if (reason === "local-build") {
 -    return "Lavish was restarted to pick up a local build. This page is running the copy the previous server sent.";
--  }
++    return "PStack Workshop was restarted to pick up a local build. This page is running the copy the previous server sent.";
+   }
 -  if (reason === "stop") return "Lavish was stopped. Reload after you start it again.";
 -  return "The Lavish server this page was connected to is no longer running. Reloading will work once it is running again.";
-+    return "PStack Workshop was restarted to pick up a local build. This page is running the copy the previous server sent.";
-+  }
 +  if (reason === "stop") return "PStack Workshop was stopped. Reload after you start it again.";
 +  return "The PStack Workshop server this page was connected to is no longer running. Reloading will work once it is running again.";
  }
-@@ -1256,3 +1267,3 @@
+@@ -1260,3 +1271,3 @@
    el.innerHTML =
 -    "<small>Unsent annotation</small><div>The artifact removed or replaced what this note was attached to, so Lavish could not keep it open. Your text is kept here:</div>" +
 +    "<small>Unsent annotation</small><div>The artifact removed or replaced what this note was attached to, so PStack Workshop could not keep it open. Your text is kept here:</div>" +
      '<div class="note-draft">' +
-@@ -1493,3 +1504,3 @@
+@@ -1497,3 +1508,3 @@
  // so a stored preference cannot hide the phone dock.
 -const panelCollapsedStorageKey = "lavish-axi:panel-collapsed";
 +const panelCollapsedStorageKey = "workshop:panel-collapsed";
  let panelCollapsed = readPanelCollapsed();
-@@ -1735,3 +1746,3 @@
+@@ -1741,3 +1752,3 @@
 
 -function enqueuePrompt(rawPrompt, /** @type {FeedbackPreparation | null} */ preparation = null) {
 +function enqueuePrompt(rawPrompt, /** @type {FeedbackPreparation | null} */ preparation = null, sendNow = false) {
    if ((preparation && !feedbackPreparations.has(preparation)) || (terminalSubmission && !preparation)) return false;
-@@ -1760,2 +1771,3 @@
+@@ -1766,2 +1777,3 @@
    persistQueuedPrompts();
 +  if (sendNow) requestSnapshot("submit", [prompt]);
    render();
-@@ -1767,2 +1779,12 @@
+@@ -1773,2 +1785,12 @@
    const clean = { ...prompt };
 +  if (canvasContext === null) throw Error("Invalid canvas context");
 +  if (canvasContext && !clean.prompt.startsWith("Workshop / ")) {
@@ -836,7 +846,7 @@
 +    clean.prompt += "\n\nCanvas focus: " + JSON.stringify(focus);
 +  }
    delete clean[internalQueueKeyField];
-@@ -2204,6 +2226,6 @@
+@@ -2231,6 +2253,6 @@
    }
 -  const body = { prompts: prompts.map(stripInternalPromptFields), domSnapshot: submission.domSnapshot };
 -  if (shouldEndSession) body.endSession = true;
@@ -845,31 +855,29 @@
 +    const body = { prompts: prompts.map(stripInternalPromptFields), domSnapshot: submission.domSnapshot };
 +    if (shouldEndSession) body.endSession = true;
      response = await fetch("/api/" + key + "/prompts", {
-@@ -2358,3 +2380,4 @@
+@@ -2400,3 +2422,4 @@
    layoutGateTitle.innerHTML = "Checking layout.<br>One moment.";
 -  layoutGateCopy.textContent = "Lavish is waiting for fonts and final geometry before revealing this artifact.";
 +  layoutGateCopy.textContent =
 +    "PStack Workshop is waiting for fonts and final geometry before revealing this artifact.";
  }
-@@ -2739,3 +2762,3 @@
+@@ -2781,3 +2804,3 @@
 
 -  warningsWrap.hidden = count === 0 || ended;
 +  warningsWrap.hidden = true;
    if (warningsWrap.hidden && warningsDrawerOpen) setWarningsDrawerOpen(false);
-@@ -3161,2 +3184,5 @@
+@@ -3203,2 +3226,5 @@
    ended = true;
 +  try {
 +    sessionStorage.removeItem("workshop:unsaved:" + key);
 +  } catch {}
    pendingAcknowledgements.clear();
-@@ -3167,3 +3193,2 @@
+@@ -3209,3 +3235,2 @@
    closeMenus();
 -  closeShareDialog();
    closeWarningsDrawer();
-@@ -3203,241 +3228,2 @@
-   requestSnapshot("copy");
--}
--
+@@ -3247,241 +3272,2 @@
+
 -function exportFileName() {
 -  const base = (filePath.split(/[\\/]/).pop() || "artifact.html").replace(/\.html?$/i, "");
 -  return (base || "artifact") + ".export.html";
@@ -1107,8 +1115,10 @@
 -  } finally {
 -    sharePublishButton.disabled = false;
 -  }
- }
-@@ -3518,8 +3304,8 @@
+-}
+-
+ function cancelArtifactLoadRecovery() {
+@@ -3560,8 +3346,8 @@
        setLayoutGateFailure(
 -        "Lavish could not load this artifact.",
 -        "The Lavish server did not answer this review's load request. It usually restarted while this page was opening. Check and reload to reconnect.",
@@ -1121,7 +1131,7 @@
 +          "PStack Workshop could not load this artifact.",
 +          "PStack Workshop is still not answering. Start it again with your agent, then use Check and reload.",
          ),
-@@ -4232,8 +4018,8 @@
+@@ -4274,8 +4060,8 @@
      setLayoutGateFailure(
 -      "Lavish is not running.",
 -      "The Lavish server restarted and did not come back. Start it again with your agent, then check and reload this page.",
@@ -1134,20 +1144,18 @@
 +        "PStack Workshop is not running.",
 +        "PStack Workshop is still not running. Start it again with your agent, then use Check and reload.",
        ),
-@@ -4285,3 +4071,3 @@
+@@ -4327,3 +4113,3 @@
              ? HEALTH_NO_ANSWER_COPY
 -            : "Lavish is still not running. Start it again, then use Check and reload.";
 +            : "PStack Workshop is still not running. Start it again, then use Check and reload.";
        }
-@@ -4312,3 +4098,3 @@
+@@ -4354,3 +4140,3 @@
        .trim();
 -    document.title = title ? title + " · Lavish" : loadTimeTitle;
 +    document.title = title || loadTimeTitle;
    }
-@@ -4344,2 +4130,70 @@
-     if (msg.type === "lavish:layoutDiagnostics") postToFrame({ type: "lavish:requestLayoutDiagnostics" });
-+    return;
-+  }
+@@ -4388,2 +4174,70 @@
+   }
 +  if (msg.type === "workshop-tab" && event.ports[0] && !ended) {
 +    readyFrame = undefined;
 +    canvasContext = undefined;
@@ -1214,8 +1222,10 @@
 +        reply("");
 +      })
 +      .catch(() => reply("Check the session and reload before retrying."));
-     return;
-@@ -4390,4 +4244,23 @@
++    return;
++  }
+   const messageSequence = ++artifactMessageSequence;
+@@ -4432,4 +4286,23 @@
    }
 +  if (msg.type === "alignment-focus") {
 +    try {
@@ -1240,7 +1250,7 @@
 -    enqueuePrompt(msg.prompt);
 +    enqueuePrompt(msg.prompt, null, msg.sendNow === true);
      // Queued from inside the artifact, where the closed dock is the only sign it landed.
-@@ -4668,16 +4541,2 @@
+@@ -4710,16 +4583,2 @@
  copySnapshotButton.onclick = copyDomSnapshot;
 -exportArtifactButton.onclick = exportArtifact;
 -shareArtifactButton.onclick = openShareDialog;
@@ -1257,12 +1267,12 @@
 -copyShareSiteIdButton.onclick = () => copyToButton(shareSiteIdInput.value, copyShareSiteIdButton, "Copy site ID");
 -shareGenerateInput.onchange = syncSharePasswordInput;
  endButton.onclick = () => {
-@@ -4720,4 +4579,2 @@
+@@ -4762,4 +4621,2 @@
        closeWhiteboard();
 -    } else if (!shareDialog.hidden) {
 -      closeShareDialog();
      } else if (revisionsDrawerOpen) {
-@@ -4803,7 +4660,73 @@
+@@ -4845,7 +4702,73 @@
 
 -events.set("reload", () => {
 -  resetFrame().then((reloaded) => {
@@ -1353,24 +1363,24 @@
 -import { hostRejectedShareWrite, publishedDespiteError, publishToHtmlApp } from "./html-app.js";
 +import { exportFileName } from "./export-bundle.js";
  import { serializeChat, serializeChatAckIds, serializeChatSync } from "./chat-messages.js";
-@@ -489,3 +483,3 @@
+@@ -492,3 +486,3 @@
      const address = `${hostForUrl(listenHost)}:${publicPort || port}`;
 -    const reachable = `Lavish remains available on ${boundHosts.map((bound) => hostForUrl(bound)).join(", ") || "loopback"}`;
 +    const reachable = `PStack Workshop remains available on ${boundHosts.map((bound) => hostForUrl(bound)).join(", ") || "loopback"}`;
      if (listenHost === tailscale?.ipv4) {
-@@ -494,3 +488,3 @@
+@@ -497,3 +491,3 @@
      const fellBack = boundHosts.length > 0 && boundHosts.every((bound) => bound === LOOPBACK_HOST);
 -    return `Could not bind ${address} (${why}); ${fellBack ? "Lavish fell back to loopback and is" : "Lavish is"} not reachable at that address. ${reachable} and keeps retrying ${hostForUrl(listenHost)} in the background.`;
 +    return `Could not bind ${address} (${why}); ${fellBack ? "PStack Workshop fell back to loopback and is" : "PStack Workshop is"} not reachable at that address. ${reachable} and keeps retrying ${hostForUrl(listenHost)} in the background.`;
    }
-@@ -724,4 +718,4 @@
+@@ -762,4 +756,4 @@
          message: tailscalePhoneReady
 -          ? "This Lavish review server does not accept that host. Open the working URL below on this computer or your phone through Tailscale."
 -          : "This Lavish review server does not accept that host. Open the working URL below on this computer. Phone access is unavailable.",
 +          ? "This PStack Workshop review server does not accept that host. Open the working URL below on this computer or your phone through Tailscale."
 +          : "This PStack Workshop review server does not accept that host. Open the working URL below on this computer. Phone access is unavailable.",
        });
-@@ -1147,2 +1141,31 @@
+@@ -1185,2 +1179,31 @@
 
 +  const loadWorkshop = (name) => import(new URL(`../../${name}.mjs`, import.meta.url).href);
 +  app.post(["/api/:key/brief", "/api/:key/figma", "/api/:key/listener"], async (req, res) => {
@@ -1402,13 +1412,8 @@
 +  });
 +
    // The one route that puts words in the reviewer's mouth: whatever lands here
-@@ -1341,119 +1364,2 @@
-       res.json({ status: "sent" });
--    } catch (error) {
--      next(error);
--    }
--  });
--
+@@ -1393,119 +1416,2 @@
+
 -  // Static export: inline the artifact's local assets into one portable HTML file the user can
 -  // open from disk or host anywhere, with no dependency on this server. Remote CDN/font URLs are
 -  // left as references for the browser to load, so the export needs network to render those.
@@ -1521,79 +1526,84 @@
 -        ...(unresolved.length ? { unresolved_local_assets: exportWarningSummaries(unresolved) } : {}),
 -        ...(notices.length ? { notices: exportWarningSummaries(notices) } : {}),
 -      });
-     } catch (error) {
-@@ -1502,3 +1408,3 @@
+-    } catch (error) {
+-      next(error);
+-    }
+-  });
+-
+   app.post("/api/end", async (req, res, next) => {
+@@ -1553,3 +1459,3 @@
            faviconTag,
 -          title: title ? `${title} · Lavish` : "Lavish Editor",
 +          title: title || "PStack Workshop",
            artifactRevision: chromeLoad.artifact_revision,
-@@ -1580,3 +1486,3 @@
+@@ -1631,3 +1537,3 @@
            .send(
 -            "<!doctype html><title>Artifact load expired</title><p>This artifact load is no longer current. Reload Lavish to continue.</p>",
 +            "<!doctype html><title>Artifact load expired</title><p>This artifact load is no longer current. Reload PStack Workshop to continue.</p>",
            );
-@@ -1591,3 +1497,3 @@
+@@ -1642,3 +1548,3 @@
            .send(
 -            "<!doctype html><title>Artifact load expired</title><p>This artifact load is no longer current. Reload Lavish to continue.</p>",
 +            "<!doctype html><title>Artifact load expired</title><p>This artifact load is no longer current. Reload PStack Workshop to continue.</p>",
            );
-@@ -2092,3 +1998,3 @@
+@@ -2143,3 +2049,3 @@
        httpServer.close();
 -      throw new Error("Lavish server is shutting down");
 +      throw new Error("PStack Workshop server is shutting down");
      }
-@@ -2207,4 +2113,4 @@
+@@ -2258,4 +2164,4 @@
          owner
 -          ? `Another Lavish server (version ${owner.version || "unknown"}) already owns port ${boundPort} on ${LOOPBACK_HOST}; not starting a second one.`
 -          : `Loopback ${LOOPBACK_HOST}:${boundPort} is already in use; not starting a Lavish server on another address.`,
 +          ? `Another PStack Workshop server (version ${owner.version || "unknown"}) already owns port ${boundPort} on ${LOOPBACK_HOST}; not starting a second one.`
 +          : `Loopback ${LOOPBACK_HOST}:${boundPort} is already in use; not starting a PStack Workshop server on another address.`,
          { cause: error },
-@@ -2225,3 +2131,3 @@
+@@ -2276,3 +2182,3 @@
      throw new Error(
 -      `Lavish server failed to bind any address${lastBindError ? `: ${lastBindError.message}` : ""}`,
 +      `PStack Workshop server failed to bind any address${lastBindError ? `: ${lastBindError.message}` : ""}`,
        lastBindError ? { cause: lastBindError } : undefined,
-@@ -2233,3 +2139,3 @@
+@@ -2284,3 +2190,3 @@
      const error = new Error(
 -      `Lavish server failed to bind a control-channel address${lastBindError ? `: ${lastBindError.message}` : ""}`,
 +      `PStack Workshop server failed to bind a control-channel address${lastBindError ? `: ${lastBindError.message}` : ""}`,
        lastBindError ? { cause: lastBindError } : undefined,
-@@ -2501,3 +2407,3 @@
+@@ -2552,3 +2458,3 @@
  function createLandingHtml() {
 -  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lavish Editor</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f7f4ef;color:#25221f;font:16px/1.5 system-ui,sans-serif}.card{width:min(560px,calc(100% - 40px));padding:32px;border:1px solid #d9d0c5;border-radius:16px;background:#fffdf9;box-shadow:0 12px 40px #25221f18}h1{margin:0 0 12px;font-size:26px}p{margin:0}</style></head><body><main class="card"><h1>Lavish Editor is running</h1><p>Open the review session URL printed by your agent.</p></main></body></html>`;
 +  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PStack Workshop</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f7f4ef;color:#25221f;font:16px/1.5 system-ui,sans-serif}.card{width:min(560px,calc(100% - 40px));padding:32px;border:1px solid #d9d0c5;border-radius:16px;background:#fffdf9;box-shadow:0 12px 40px #25221f18}h1{margin:0 0 12px;font-size:26px}p{margin:0}</style></head><body><main class="card"><h1>PStack Workshop is running</h1><p>Open the review session URL printed by your agent.</p></main></body></html>`;
  }
-@@ -2508,3 +2414,3 @@
+@@ -2559,3 +2465,3 @@
    const safeUrl = escapeHtml(workingUrl);
 -  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeTitle} - Lavish Editor</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f7f4ef;color:#25221f;font:16px/1.5 system-ui,sans-serif}.card{width:min(560px,calc(100% - 40px));padding:32px;border:1px solid #d9d0c5;border-radius:16px;background:#fffdf9;box-shadow:0 12px 40px #25221f18}h1{margin:0 0 12px;font-size:26px}p{margin:0 0 18px}.url{display:block;padding:12px 14px;border-radius:10px;background:#f0ebe4;color:#25221f;overflow-wrap:anywhere}a{color:inherit;font-weight:700}</style></head><body><main class="card"><h1>${safeTitle}</h1><p>${safeMessage}</p><p>Open this working URL:</p><a class="url" href="${safeUrl}">${safeUrl}</a></main></body></html>`;
 +  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeTitle} - PStack Workshop</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f7f4ef;color:#25221f;font:16px/1.5 system-ui,sans-serif}.card{width:min(560px,calc(100% - 40px));padding:32px;border:1px solid #d9d0c5;border-radius:16px;background:#fffdf9;box-shadow:0 12px 40px #25221f18}h1{margin:0 0 12px;font-size:26px}p{margin:0 0 18px}.url{display:block;padding:12px 14px;border-radius:10px;background:#f0ebe4;color:#25221f;overflow-wrap:anywhere}a{color:inherit;font-weight:700}</style></head><body><main class="card"><h1>${safeTitle}</h1><p>${safeMessage}</p><p>Open this working URL:</p><a class="url" href="${safeUrl}">${safeUrl}</a></main></body></html>`;
  }
-@@ -2816,4 +2722,4 @@
+@@ -2882,4 +2788,4 @@
        code === "LISTENER_ACTIVE"
 -        ? "Lavish Editor already has an active poll listener"
 -        : "Lavish Editor poll listener was replaced",
 +        ? "PStack Workshop already has an active poll listener"
 +        : "PStack Workshop poll listener was replaced",
      holder: { label: listenerLabel(holder), age_ms: Math.max(0, Date.now() - holder.startedAt) },
-@@ -3044,4 +2950,4 @@
+@@ -3110,4 +3016,4 @@
  a=document.getElementById("layoutGateAction");
 -if(h)h.textContent="Lavish could not finish loading.";
 -if(c)c.textContent="The Lavish editor script did not load. The server usually restarted while this page was opening. Check and reload to reconnect.";
 +if(h)h.textContent="PStack Workshop could not finish loading.";
 +if(c)c.textContent="The PStack Workshop editor script did not load. The server usually restarted while this page was opening. Check and reload to reconnect.";
  if(a){a.textContent="Check and reload";a.disabled=false;a.onclick=check;}
-@@ -3060,3 +2966,3 @@
+@@ -3126,3 +3032,3 @@
  if(a)a.disabled=false;
 -if(c)c.textContent=outcome==="no-answer"?"Lavish did not answer the check, so this page cannot tell whether it is running. Try again in a moment.":"Lavish is still not running. Start it again with your agent, then use Check and reload.";
 +if(c)c.textContent=outcome==="no-answer"?"PStack Workshop did not answer the check, so this page cannot tell whether it is running. Try again in a moment.":"PStack Workshop is still not running. Start it again with your agent, then use Check and reload.";
  });
-@@ -3070,3 +2976,3 @@
+@@ -3136,3 +3042,3 @@
      faviconTag = LAVISH_DEFAULT_FAVICON,
 -    title = "Lavish Editor",
 +    title = "PStack Workshop",
      artifactRevision = 0,
-@@ -3126,6 +3032,5 @@
+@@ -3192,6 +3098,5 @@
  <body class="${bodyClass}">
 -<div class="bar"><div class="brand"><span class="brand-mark">Lavish</span><span class="brand-support">Editor</span></div><div class="spacer" aria-hidden="true"></div><div class="warnings-wrap" id="warningsWrap" hidden><button class="warnings-button" id="warningsButton" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="warningsDrawer">${chromeIcons.warning}<span class="warnings-count" id="warningsCount">0</span></button><div class="menu warnings-drawer" id="warningsDrawer" role="dialog" aria-labelledby="warningsTitle" aria-describedby="warningsSummary" hidden><div class="warnings-head"><h2 class="warnings-title" id="warningsTitle">Layout issues</h2><p class="warnings-summary" id="warningsSummary"></p></div><div class="warnings-toolbar"><label class="warnings-selectall"><input type="checkbox" id="warningsSelectAll"><span>Select all</span></label><span class="warnings-selected" id="warningsSelected" role="status" aria-live="polite"></span></div><div class="warnings-list" id="warningsList"></div><div class="warnings-foot"><p class="warnings-note">Queueing sends a repair request with your next feedback. An issue is marked resolved only after a newer artifact load and a complete check at the same viewport no longer finds it.</p><button class="button" id="warningsQueueButton" type="button" disabled>Queue selected fixes</button></div></div></div><div class="revisions-wrap" id="revisionsWrap" hidden><button class="revisions-button" id="revisionsButton" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="revisionsDrawer"><span class="revisions-button-text">Revisions</span><span class="revisions-count" id="revisionsCount">0</span></button><div class="menu revisions-drawer" id="revisionsDrawer" role="dialog" aria-labelledby="revisionsTitle" aria-describedby="revisionsSummary" hidden><div class="revisions-head"><h2 class="revisions-title" id="revisionsTitle">Revisions</h2><p class="revisions-summary" id="revisionsSummary"></p></div><div class="revisions-list" id="revisionsList"></div><div class="revisions-foot"><p class="revisions-note">The agent declares these in the artifact itself. Reveal flashes the next block it marked for that revision; nothing about the page is restyled, so the saved file still looks the way it does here.</p></div></div></div><button class="annotate-switch" id="annotation" type="button" aria-pressed="true" title="${escapeHtml(modeToggleHint)}"><span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span><span>Annotate</span></button><button class="sidebar-toggle" id="sidebarToggle" type="button" aria-controls="panel" aria-expanded="true" aria-label="Hide conversation" title="Hide conversation">${chromeIcons.sidebar}<span class="sidebar-toggle-count" id="sidebarToggleCount" aria-hidden="true" hidden></span></button><div class="more-wrap" id="moreWrap"><button class="more-button" id="moreButton" type="button" title="More" aria-haspopup="menu" aria-expanded="false">${chromeIcons.more}</button><div class="menu more-menu" id="moreMenu" hidden><div class="menu-head"><div class="menu-label">Editing</div><button class="menu-file" id="copyPath" type="button" title="Copy path · ${escapeHtml(session.file)}">${chromeIcons.file}<span class="menu-file-text"><span class="path-head">${escapeHtml(pathHead)}</span><span class="path-tail">${escapeHtml(pathTail)}</span></span><span class="copy-hint" id="copyHint"><span class="icon-copy">${chromeIcons.copy}</span><span class="icon-check">${chromeIcons.check}</span><span id="copyHintText">Copy</span></span></button></div><div class="menu-rule"></div><button class="menu-item" id="reloadArtifact" type="button">${chromeIcons.refresh}<span>Reload artifact</span></button><button class="menu-item" id="copySnapshot" type="button">${chromeIcons.camera}<span>Copy DOM snapshot</span></button><button class="menu-item" id="exportArtifact" type="button">${chromeIcons.download}<span>Export standalone HTML</span></button><button class="menu-item" id="shareArtifact" type="button">${chromeIcons.globe}<span>Publish link</span></button><div class="menu-rule"></div><button class="menu-item danger" id="end" type="button">${chromeIcons.exit}<span>End session</span></button></div></div></div>
 -<div class="layout"><div class="frame"><iframe id="artifact" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads" data-artifact-src="/artifact/${session.key}/index.html"></iframe></div><div class="panel-scrim" id="panelScrim"></div><aside class="panel" id="panel"><div class="panel-head" id="panelHead"><span class="panel-handle" aria-hidden="true"></span><div class="panel-head-row"><h2>Conversation</h2><span class="panel-summary" id="panelSummary" role="status" aria-live="polite"></span><button class="panel-toggle" id="panelToggle" type="button" aria-expanded="false" aria-controls="panel" aria-label="Show conversation">${chromeIcons.chevronUp}</button></div></div><div class="panel-scroll" id="panelScroll"><div class="chat" id="chatLog"></div><div class="chat chat-queued" id="queuedLog"></div></div><div class="composer" id="chatComposer"><div class="presence-banner handoff-banner" id="handoffBanner" hidden><span>This review is open in another Lavish tab. Unsent answers stay in the tab or window where you entered them; taking over in another window does not bring them along.</span><button class="handoff-takeover" id="handoffTakeover" type="button">Take over here</button></div><div class="presence-banner handoff-banner" id="outdatedBanner" hidden><span id="outdatedText">The Lavish server this page was connected to is no longer running. Reloading will work once it is running again.</span><span class="outdated-actions"><button class="handoff-takeover" id="outdatedReload" type="button">Check and reload</button><button class="handoff-takeover" id="outdatedDismiss" type="button">Dismiss</button></span></div><div class="presence-banner" id="presenceBanner" hidden>Your agent is not listening. If this persists, ask your agent to poll for updates from Lavish.</div><textarea id="chatInput" placeholder="Write a message for the agent..."></textarea><div class="chat-attachments" id="chatAttachments"></div><div class="chat-attachment-toolbar"><button class="chat-attach" id="chatAttach" type="button">Attach images</button><input id="chatAttachInput" type="file" accept="${escapeHtml(acceptedMime.join(","))}" multiple hidden><span class="chat-attachment-notice" id="chatAttachmentNotice" role="status"></span></div><div class="send-hint" id="sendHint" hidden>Nothing queued in this tab. Unsent answers stay in the tab or window where you entered them; taking over in another window does not bring them along.</div><div class="actions" id="sendActions"><button class="button button-danger" id="sendAndEnd" type="button">${chromeIcons.exit}<span>Send &amp; End</span></button><button class="button" id="send">Send to Agent</button></div></div></aside></div>
@@ -1603,7 +1613,7 @@
 +<div class="layout"><div class="frame"><iframe id="artifact" sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads" data-artifact-src="/artifact/${session.key}/index.html"></iframe></div><div class="panel-scrim" id="panelScrim"></div><aside class="panel" id="panel"><div class="panel-head" id="panelHead"><span class="panel-handle" aria-hidden="true"></span><div class="panel-head-row"><h2>Conversation</h2><span class="panel-summary" id="panelSummary" role="status" aria-live="polite"></span><button class="panel-toggle" id="panelToggle" type="button" aria-expanded="false" aria-controls="panel" aria-label="Show conversation">${chromeIcons.chevronUp}</button></div></div><div class="panel-scroll" id="panelScroll"><div class="chat" id="chatLog"></div><div class="chat chat-queued" id="queuedLog"></div></div><div class="composer" id="chatComposer"><div class="presence-banner handoff-banner" id="handoffBanner" hidden><span>This review is open in another PStack Workshop tab. Unsent answers stay in the tab or window where you entered them; taking over in another window does not bring them along.</span><button class="handoff-takeover" id="handoffTakeover" type="button">Take over here</button></div><div class="presence-banner handoff-banner" id="outdatedBanner" hidden><span id="outdatedText">The PStack Workshop server this page was connected to is no longer running. Reloading will work once it is running again.</span><span class="outdated-actions"><button class="handoff-takeover" id="outdatedReload" type="button">Check and reload</button><button class="handoff-takeover" id="outdatedDismiss" type="button">Dismiss</button></span></div><div class="presence-banner" id="presenceBanner" hidden>No active listener. You can still send messages. They’ll wait for the agent to reconnect.</div><textarea id="chatInput" placeholder="Write a message for the agent..."></textarea><div class="chat-attachments" id="chatAttachments"></div><div class="chat-attachment-toolbar"><button class="chat-attach" id="chatAttach" type="button">Attach images</button><input id="chatAttachInput" type="file" accept="${escapeHtml(acceptedMime.join(","))}" multiple hidden><span class="chat-attachment-notice" id="chatAttachmentNotice" role="status"></span></div><div class="send-hint" id="sendHint" hidden>Nothing queued in this tab. Unsent answers stay in the tab or window where you entered them; taking over in another window does not bring them along.</div><div class="actions" id="sendActions"><button class="button button-danger" id="sendAndEnd" type="button">${chromeIcons.exit}<span>Send &amp; End</span></button><button class="button" id="send">Send to Agent</button></div></div></aside></div>
 +<div class="ended-overlay layout-gate-overlay" id="layoutGateOverlay"${layoutGateHidden}><div class="ended-card"><div class="ended-title" id="layoutGateTitle">Checking layout.<br>One moment.</div><p class="ended-copy" id="layoutGateCopy">PStack Workshop is waiting for fonts and final geometry before revealing this artifact.</p><button class="button ended-action" id="layoutGateAction" type="button">Show anyway</button><button class="button ended-action layout-gate-bypass" id="layoutGateBypass" type="button" hidden>Show anyway</button></div></div>
  <div class="ended-overlay" id="endedOverlay" hidden><div class="ended-card"><div class="ended-title">Session ended.<br>Return to your agent to continue.</div><p class="ended-copy">${escapeHtml(session.file)}</p></div></div>
-@@ -3145,3 +3050,3 @@
+@@ -3211,3 +3116,3 @@
  <meta name="viewport" content="width=device-width, initial-scale=1">
 -<title>Lavish Whiteboard</title>
 +<title>PStack Workshop Whiteboard</title>
@@ -1647,12 +1657,14 @@
 -        "Opt-in only: author a diagram as Mermaid in a `.mermaid` container solely when the user asks for an editable whiteboard - Lavish turns it into an Excalidraw whiteboard whose edits come back as feedback. Every other figure is hand-authored inline SVG per the diagram playbook.",
 +        "Opt-in only: author a diagram as Mermaid in a `.mermaid` container solely when the user asks for an editable whiteboard - PStack Workshop turns it into an Excalidraw whiteboard whose edits come back as feedback. Every other figure is hand-authored inline SVG per the diagram playbook.",
        mermaid_cdn_snippet: MERMAID_CDN_SNIPPET,
-@@ -241,3 +241,3 @@
+@@ -241,8 +241,8 @@
        registry_snippet: REVISION_REGISTRY_SNIPPET,
 -      how: 'Append one entry per round to the `data-lavish-revisions` JSON (oldest first, stable `id`s), and put `data-lavish-revision="<id>"` on each block you actually edited or added. Lavish reads them and never restyles the page, so the saved file looks the same opened directly.',
 +      how: 'Append one entry per round to the `data-lavish-revisions` JSON (oldest first, stable `id`s), and put `data-lavish-revision="<id>"` on each block you actually edited or added. PStack Workshop reads them and never restyles the page, so the saved file looks the same opened directly.',
      },
-@@ -246,3 +246,3 @@
+     tab_meta:
+-      "Opt-in: a long-lived artifact can show live state on the background browser tab with `window.lavish?.setDocumentMeta?.({ title, icon })`; see Live tab title and icon in the reference (https://github.com/kunchenguid/lavish-axi/blob/main/docs/reference.md#how-it-works).",
++      "Opt-in: a long-lived artifact can show live state on the background browser tab with `window.lavish?.setDocumentMeta?.({ title, icon })`; see the README.",
      theme_usage: [
 -      'Default to `<html data-theme="luxury">` - it matches the Lavish look. Pick a different theme from the list below only when the user asked for one or the content clearly calls for it.',
 +      'Default to `<html data-theme="luxury">` - it matches the PStack Workshop look. Pick a different theme from the list below only when the user asked for one or the content clearly calls for it.',
@@ -1727,7 +1739,7 @@
 
 --- a/src/tailscale.js
 +++ b/src/tailscale.js
-@@ -131,3 +131,3 @@
+@@ -75,3 +75,3 @@
        warning:
 -        "Tailscale is running but MagicDNS is unavailable; there is no phone access. Lavish remains available on loopback.",
 +        "Tailscale is running but MagicDNS is unavailable; there is no phone access. PStack Workshop remains available on loopback.",

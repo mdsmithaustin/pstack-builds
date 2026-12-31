@@ -1,6 +1,6 @@
 # Rebuild the PStack Workshop editor from source
 
-This probe exercises Lavish 0.1.100 at its npm release commit.
+This probe exercises Lavish 0.1.104 at its npm release commit.
 Use Python 3.12 or later, Node 26.13.1 with npm, and curl.
 The initial targets are Ubuntu 24.04 x86-64 and macOS arm64.
 On Ubuntu 24.04 the Node binary also needs `libatomic1`.
@@ -60,7 +60,7 @@ This checks the store inventory and every store file, copies the
 store into a temporary directory, installs with pnpm's frozen
 offline lock and builds the unmodified source with lifecycle scripts
 disabled. It checks the CLI version and produces
-`lavish-axi-0.1.100.tgz` and `build.json` with the revision, toolchain,
+`lavish-axi-0.1.104.tgz` and `build.json` with the revision, toolchain,
 Node ABI, target, inventory and archive digests, and `dist` file inventory.
 The npm reference archive is not an input to this command. A nonzero exit
 or missing archive means the rebuild failed.
@@ -132,7 +132,7 @@ tarballs for the Workshop runtime lock under `inputs/reference`.
 The published editor tarball is unnecessary. Keep logs and inputs private.
 
 ```sh
-python3 tools/trial_workshop.py "$work/workshop/lavish-axi-0.1.100.tgz" \
+python3 tools/trial_workshop.py "$work/workshop/lavish-axi-0.1.104.tgz" \
   --sha256 "$pilot_digest" --tarballs "$work/inputs/reference"
 ```
 
@@ -205,7 +205,7 @@ Set `reference_digest` to the reference inventory SHA-256 from collection.
 python3 tools/rebuild_workshop.py reference "$work/inputs/reference" \
   --reference-digest "$reference_digest" "$work/reference"
 python3 tools/rebuild_workshop.py compare "$work/inputs/reference" \
-  "$work/rebuilt/lavish-axi-0.1.100.tgz" "$work/comparison"
+  "$work/rebuilt/lavish-axi-0.1.104.tgz" "$work/comparison"
 ```
 
 The reference command accepts only regular files in the two flat project

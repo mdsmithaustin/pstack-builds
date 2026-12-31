@@ -63,8 +63,8 @@ class RebuildWorkshop(unittest.TestCase):
         lock.write_text(json.dumps({"packages": {
             "": {},
             "node_modules/lavish-axi": {
-                "version": "0.1.100", "integrity": integrity,
-                "resolved": "https://registry.npmjs.org/lavish-axi/-/lavish-axi-0.1.100.tgz",
+                "version": workshop.LAVISH_VERSION, "integrity": integrity,
+                "resolved": f"https://registry.npmjs.org/lavish-axi/-/{workshop.LAVISH}",
             },
         }}))
         return path.with_name(digest.hex() + ".tgz")

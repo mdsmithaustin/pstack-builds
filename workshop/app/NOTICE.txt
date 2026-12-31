@@ -1,5 +1,5 @@
 Lavish AXI (private editor with pstack changes to feedback, presence and refresh)
-lavish-axi@0.1.100
+lavish-axi@0.1.104
 https://github.com/kunchenguid/lavish-axi
 
 MIT License
