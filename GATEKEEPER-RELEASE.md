@@ -7,7 +7,7 @@ One builder produces the Gatekeeper release for the machine it runs on.
 | Apple silicon Mac | darwin/arm64 | on | `gatekeeper-macos-arm64-f640bc52f` | `f7a0022e15820ca6aa090d15` |
 | Linux x86-64 | linux/amd64 | off | `gatekeeper-v0.1.0-linux-amd64` | `4f75e91a893e1cd2e907b240` |
 
-Use a trusted PStack Builds checkout with native Python 3.12 or later, Git, and the Go toolchain
+Use a trusted PStack Builds checkout with native Python 3.14 or later, Git, and the Go toolchain
 in the table first on `PATH`. The Mac build also needs the Xcode command line tools.
 Keep production credentials off the builder.
 
@@ -160,7 +160,7 @@ The test uses a placeholder checkout path when you omit `PSTACK_REPO`. Linux ski
 
 ## Prepare the next release
 
-The next release keeps the same module proxy, Go toolchain, and Linux image. It uses one of these NoMistakes
+The next release keeps the same module proxy and Linux image. It builds with Go 1.27.5 and uses one of these NoMistakes
 sources with its matching patch. The steps above for `0.1.0` and their digests stay unchanged.
 
 | NoMistakes commit | Source archive | SHA-256 | Patch |
@@ -184,15 +184,19 @@ To move to a later upstream commit, commit the patched `46f4b652` tree and cherr
 Write the new patch with `git diff --binary -U3`. Add the commit and its archive digest to `SOURCES` in
 `tools/gatekeeper-release`.
 
-The next release has no pinned
-digests in the checkout, so the build runs twice: once to generate candidate metadata, then again to
+The builder picks Go from the version. `0.1.0` and `0.1.1` need Go 1.25.0, and every other version needs Go 1.27.5.
+
+The Mac build key and every `source_key` leave Go out, so a machine that already prepared the published key
+would keep the binary from Go 1.25.0. The builder refuses the published patch for a new version.
+
+The next release has no pinned digests in the checkout, so the build runs twice: once to generate candidate metadata, then again to
 reproduce the reviewed metadata on each platform.
 
 The next release can add a Linux ARM64 target, built with cgo off on a Linux aarch64 machine.
 The `0.1.0` release keeps its two targets, and the builder refuses linux/arm64 without `--patch`.
 
 Set `source` to the source archive, `patch` to its patch, and `version` to the new version, such as `0.2.0`.
-Use the `proxy`, `go`, and `image` values from the steps above. Both sources lock the same Go modules.
+Use the `proxy` and `image` values from the steps above. Set `go` to `go1.27.5.linux-amd64.tar.gz`. Both sources lock the same Go modules.
 
 ### Build the candidates
 
@@ -208,11 +212,11 @@ On Linux, set `scratch` to a new empty directory and run the builder in the reta
 ```sh
 docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)" \
   -v "$PWD":/producer:ro -v "$source":/inputs/no-mistakes.tar.gz:ro \
-  -v "$proxy":/inputs/proxy:ro -v "$go":/inputs/go1.25.0.linux-amd64.tar.gz:ro \
+  -v "$proxy":/inputs/proxy:ro -v "$go":/inputs/go1.27.5.linux-amd64.tar.gz:ro \
   -v "$patch":/inputs/anyharness.patch:ro -v "$scratch":/scratch "$image" sh -ec '
-    echo "2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613  /inputs/go1.25.0.linux-amd64.tar.gz" | sha256sum -c -
+    echo "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  /inputs/go1.27.5.linux-amd64.tar.gz" | sha256sum -c -
     mkdir /tmp/tool
-    tar -xzf /inputs/go1.25.0.linux-amd64.tar.gz -C /tmp/tool
+    tar -xzf /inputs/go1.27.5.linux-amd64.tar.gz -C /tmp/tool
     PATH=/tmp/tool/go/bin:$PATH python3 -I /producer/tools/gatekeeper-release /scratch/release \
       --source /inputs/no-mistakes.tar.gz --proxy /inputs/proxy --patch /inputs/anyharness.patch "$@"' \
   sh --version "$version"
@@ -228,8 +232,8 @@ It records the binary and notices digests in `release.json` for review.
 - On Linux ARM64, the tag is `gatekeeper-v<version>-linux-arm64`. The build key follows the Linux rule with this tag.
   Its `source_key` depends on `Linux aarch64`, the source digest, and the patch.
 
-To add Linux ARM64, use a Linux aarch64 machine with native Python 3.12 or later, Git, and Go 1.25.0 for
-linux/arm64 first on `PATH`. The retained image is linux/amd64 only. Check `go1.25.0.linux-arm64.tar.gz`
+To add Linux ARM64, use a Linux aarch64 machine with native Python 3.14 or later, Git, and Go 1.27.5 for
+linux/arm64 first on `PATH`. The retained image is linux/amd64 only. Check `go1.27.5.linux-arm64.tar.gz`
 against the SHA-256 listed at <https://go.dev/dl/> before unpacking it.
 Keep production credentials off the builder. Run the builder with the same `source` and `proxy`:
 

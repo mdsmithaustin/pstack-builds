@@ -65,7 +65,7 @@ class SourceSelection(unittest.TestCase):
                 return real(command, **{**options, "env": None, "capture_output": True})
             stdout = ""
             if command[:2] == ["go", "env"]:
-                stdout = "\n".join(("go1.25.0", *platform, str(self.root / "goroot"))) + "\n"
+                stdout = "\n".join(("go1.27.5", *platform, str(self.root / "goroot"))) + "\n"
             elif command[:2] == ["go", "test"]:
                 stdout = "".join(json.dumps(dict(Action="pass", Test="TestPstack",
                                                  Package="github.com/kunchenguid/no-mistakes/" + package)) + "\n"
