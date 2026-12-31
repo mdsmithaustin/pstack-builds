@@ -10,7 +10,7 @@ The `tests/` entries refer to the two npm files in `tests/workshop/`.
 Rebuild both release archives before changing the runtime pins.
 If the bytes change, update the digests in `tools/workshop-release`,
 `tests/test_workshop_release.py` and the [Mac](../../WORKSHOP-RELEASE.md) and [Linux](../../WORKSHOP-LINUX-RELEASE.md) guides.
-Verify both builds again before publishing.
+Verify the Mac and both Linux builds again before publishing.
 
 ## Prepare a test cache
 
