@@ -1272,11 +1272,12 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
         seen.add(uid)
         return { ...item, uid }
       })
-      const copy = feedbackFile() + '.new'
-      fs.writeFileSync(copy, JSON.stringify(feedback, null, 2))
-      if (ended) fs.writeFileSync(endedFile, '')
-      else fs.rmSync(endedFile, { force: true })
-      fs.renameSync(copy, feedbackFile())
+      try {
+        if (ended) fs.writeFileSync(endedFile, '')
+        else fs.rmSync(endedFile, { force: true })
+      } finally {
+        save(feedbackFile(), JSON.stringify(feedback, null, 2))
+      }
     }
     if (ended) {
       state.ended = true

@@ -100,12 +100,12 @@ function killAtFeedback(root, when) {
   const kill = root + '/kill.mjs'
   fs.writeFileSync(kill, `import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-const rename = fs.renameSync
-fs.renameSync = (from, to) => {
-  const stop = String(to).endsWith('/feedback-1.json')
-  if (stop && '${when}' === 'before') process.kill(process.pid, 'SIGKILL')
-  rename(from, to)
-  if (stop) process.kill(process.pid, 'SIGKILL')
+const [name, file, index] = '${when}' === 'staged'
+  ? ['writeFileSync', '/feedback-1.json.new', 0] : ['renameSync', '/feedback-1.json', 1]
+const write = fs[name]
+fs[name] = (...args) => {
+  write(...args)
+  if (String(args[index]).endsWith(file)) process.kill(process.pid, 'SIGKILL')
 }
 syncBuiltinESMExports()
 `)
@@ -115,7 +115,7 @@ syncBuiltinESMExports()
 test('a kill after the feedback write keeps the message through every other command', async t => {
   const { root, at, json, session, opened, send, saved, cli } = await review(t)
   await send(first)
-  assert.equal(cli('next', '2', {}, killAtFeedback(root, 'after')).signal, 'SIGKILL')
+  assert.equal(cli('next', '2', {}, killAtFeedback(root, 'committed')).signal, 'SIGKILL')
   const state = fs.readFileSync(at('state.json'))
 
   const edit = root + '/edit.json'
@@ -183,14 +183,14 @@ for (const [name, ending] of [['a final message', first], ['a final answer', 'Q1
   })
 }
 
-for (const when of ['before', 'after']) {
-  test(`a kill ${when} the final message is committed keeps the review ended`, async t => {
+for (const when of ['staged', 'committed']) {
+  test(`a kill once the final message is ${when} keeps the review ended`, async t => {
     const { root, at, json, session, send, visit, cli, replies } = await review(t)
     const leave = await visit()
     await send(first, { endSession: true })
     assert.equal(cli('next', '2', {}, killAtFeedback(root, when)).signal, 'SIGKILL')
     const file = at('feedback-1.json')
-    if (when === 'before') {
+    if (when === 'staged') {
       await assert.rejects(session('next', '1'), error => error.message.includes(file + '.new'))
       fs.renameSync(file + '.new', file)
     }
@@ -205,18 +205,29 @@ for (const when of ['before', 'after']) {
   })
 }
 
-test('an ended review does not end a message saved after the editor reopened', async t => {
-  const { root, at, session, send, visit, editor, cli, block, unblock, replies } = await review(t)
+test('a final message is saved when the ended state cannot be written', async t => {
+  const { session, send, saved, visit, block, unblock } = await review(t)
   const leave = await visit()
   await send(first, { endSession: true })
-  assert.equal(cli('next', '2', {}, killAtFeedback(root, 'before')).signal, 'SIGKILL')
-  fs.renameSync(at('feedback-1.json.new'), root + '/kept.json')
+  block('review-ended')
+  await assert.rejects(session('next', '2'), /EISDIR/)
+  unblock('review-ended')
+  assert.deepEqual(saved(1), [first])
+  assert.deepEqual(messages(await session('next', '1')), [first])
+  leave()
+})
+
+test('an ended review does not end a message saved after the editor reopened', async t => {
+  const { root, at, session, send, visit, editor, cli, replies } = await review(t)
+  const leave = await visit()
+  await send(first, { endSession: true })
+  assert.equal(cli('next', '2', {}, killAtFeedback(root, 'committed')).signal, 'SIGKILL')
+  fs.renameSync(at('feedback-1.json'), root + '/kept.json')
   // Workshop's own reopen can be interrupted after the editor has reopened.
   editor(at('site/index.html'), '--reopen')
   await send(second)
-  block('pending.json')
-  await assert.rejects(session('next', '2'), /EISDIR/)
-  unblock('pending.json')
+  assert.equal(cli('next', '2', {}, killAtFeedback(root, 'staged')).signal, 'SIGKILL')
+  fs.renameSync(at('feedback-1.json.new'), at('feedback-1.json'))
   const recovered = await session('next', '1')
   assert.deepEqual(messages(recovered), [second])
   assert.ok(!recovered.ended)
