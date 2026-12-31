@@ -60,11 +60,11 @@ class NextBuild(unittest.TestCase):
         self.patch = b"amended patch\n"
         self.stamped = []
 
-    def run_release(self, pins, name="release"):
+    def run_release(self, pins, name="release", go="go1.25.0"):
         def run(command, **options):
             stdout = ""
             if command[:2] == ["go", "env"]:
-                stdout = f"go1.25.0\nlinux\namd64\n{self.root / 'goroot'}\n"
+                stdout = f"{go}\nlinux\namd64\n{self.root / 'goroot'}\n"
             elif command[:2] == ["go", "test"]:
                 stdout = "".join(json.dumps(dict(Action="pass", Test="TestPstack",
                                                  Package="github.com/kunchenguid/no-mistakes/" + package)) + "\n"
@@ -98,6 +98,31 @@ class NextBuild(unittest.TestCase):
             "assets": {name: {"sha256": sha256((output / name).read_bytes()), "bytes": (output / name).stat().st_size}
                        for name in names},
         })
+
+    def test_unpublished_versions_need_the_current_go(self):
+        """Matt, 2026-12-31: "include the Go upgrade in this work (off Go 1.25.0)". 0.1.1 is published from Go 1.25.0."""
+        def candidate(platform):
+            return self.tool["next_target"](platform, "0.2.0", self.patch), self.patch
+
+        with self.assertRaisesRegex(SystemExit, "Install native go1.27.5"):
+            self.run_release(candidate, "old-go")
+        self.assertFalse((self.root / "old-go").exists())
+        output = self.run_release(candidate, "current-go", go="go1.27.5")
+        self.assertEqual(json.loads((output / "release.json").read_bytes())["go"], "go1.27.5")
+        self.assertIn("== go1.27.5\n", (output / "pstack-gatekeeper-notices.txt").read_text())
+        targets = {platform: dict(candidate(platform)[0], sha256="0" * 64, notices_sha256="1" * 64)
+                   for platform in self.tool["TARGETS"]}
+        contract = self.tool["manifest"](self.patch, "0.2.0", targets)
+        self.assertEqual(contract["go"], "1.27.5")
+        with self.assertRaisesRegex(ValueError, "Contract does not match"):
+            self.tool["checked"](dict(contract, go="1.25.0"), self.patch)
+
+    def test_new_go_never_reuses_the_published_keys(self):
+        """GATEKEEPER-RELEASE.md: "The builder refuses the published patch for a new version.\""""
+        published = self.tool["PATCH"].read_bytes()
+        self.assertEqual(self.tool["next_target"](("darwin", "arm64"), "0.1.1", published)["go"], "go1.25.0")
+        with self.assertRaisesRegex(ValueError, "Change the patch for 0.2.0"):
+            self.tool["next_target"](("darwin", "arm64"), "0.2.0", published)
 
     def reviewed(self, digests, patch_bytes=None):
         targets = {platform: dict(self.tool["next_target"](platform, "0.1.1", self.patch),

@@ -18,7 +18,8 @@ SOURCES = {
 }
 PATCH_SHA256 = "e3ff70a7b2a22ed1e162ad214b686944add4f139b1e9d5ff8deb85ed21e57ccf"
 NOTICES = "pstack-gatekeeper-notices.txt"
-GO = "go1.25.0"
+GO = "go1.27.5"
+PUBLISHED_GO = {"0.1.0": "go1.25.0", "0.1.1": "go1.25.0"}
 PROXY = "https://proxy.golang.org"
 PATCH = Path(__file__).resolve().parent / "gatekeeper/anyharness.patch"
 PACKAGES = ["cmd/no-mistakes", "internal/git", "internal/agent", "internal/config", "internal/cli",
@@ -54,6 +55,10 @@ def require_sha256(path, expected):
     return data
 
 
+def go_version(version):
+    return PUBLISHED_GO.get(version, GO)
+
+
 def source_name(revision):
     return f"no-mistakes-{revision[:8]}.tar.gz"
 
@@ -68,8 +73,8 @@ def source_revision(archive):
 
 def pinned(platform):
     if platform not in TARGETS:
-        raise SystemExit(f"Install native {GO} for darwin/arm64 or linux/amd64, or build linux/arm64 with --patch")
-    return TARGETS[platform], require_sha256(PATCH, PATCH_SHA256)
+        raise SystemExit(f"Install native {go_version(VERSION)} for darwin/arm64 or linux/amd64, or build linux/arm64 with --patch")
+    return dict(TARGETS[platform], go=go_version(VERSION)), require_sha256(PATCH, PATCH_SHA256)
 
 
 def next_target(platform, version, patch, revision=REVISION):
@@ -77,12 +82,15 @@ def next_target(platform, version, patch, revision=REVISION):
         raise ValueError(f"Not a pinned NoMistakes source: {revision}")
     if not NEXT_VERSION.fullmatch(version):
         raise ValueError(f"Use a version such as 0.1.1, not {version!r}")
+    if version not in PUBLISHED_GO and hashlib.sha256(patch).hexdigest() == PATCH_SHA256:
+        raise ValueError(f"Change the patch for {version}. Its keys leave Go out, so {GO} would reuse published keys")
     name = "-".join(platform)
     tag = f"gatekeeper-v{version}-{name}"
     darwin = platform == ("darwin", "arm64")
-    inputs = "Darwin arm64" if darwin else f"{tag} {GO} CGO_ENABLED=0"
+    go = go_version(version)
+    inputs = "Darwin arm64" if darwin else f"{tag} {go} CGO_ENABLED=0"
     key = hashlib.sha256(f"{inputs} {SOURCES[revision]}".encode() + patch).hexdigest()[:24]
-    return dict(revision=revision, tag=tag, key=key, cgo="1" if darwin else "0", binary=f"pstack-gatekeeper-{name}")
+    return dict(revision=revision, tag=tag, key=key, go=go, cgo="1" if darwin else "0", binary=f"pstack-gatekeeper-{name}")
 
 
 def source_key(platform, patch, revision=REVISION):
@@ -92,7 +100,7 @@ def source_key(platform, patch, revision=REVISION):
 
 def manifest(patch, version=VERSION, targets=None, revision=REVISION):
     return {
-        "schema": 1, "version": version, "go": GO.removeprefix("go"), "revision": revision,
+        "schema": 1, "version": version, "go": go_version(version).removeprefix("go"), "revision": revision,
         "source": {"name": source_name(revision), "sha256": SOURCES[revision]},
         "patch": {"name": PATCH.name, "sha256": hashlib.sha256(patch).hexdigest()},
         "targets": {
@@ -166,9 +174,9 @@ def bundled_modules(binary, env):
     return sorted(modules.values())
 
 
-def notices(source_license, goroot, modules, cache, revision=REVISION):
+def notices(source_license, goroot, modules, cache, revision=REVISION, go=GO):
     sections = [("NoMistakes " + revision, source_license.read_text()),
-                (GO, (goroot / "LICENSE").read_text())]
+                (go, (goroot / "LICENSE").read_text())]
     for module, version in modules:
         folder = cache / f"{escape(module)}@{version}"
         files = sorted(path for path in folder.iterdir() if path.is_file() and LICENSE_NAME.fullmatch(path.name))
@@ -219,7 +227,7 @@ def rename_exclusive(staged, output):
 def report(output, target):
     provenance = {"pstack": target["pstack"]} if "pstack" in target else {}
     return {
-        "tag": target["tag"], **provenance, "revision": target["revision"], "build_key": target["key"], "go": GO,
+        "tag": target["tag"], **provenance, "revision": target["revision"], "build_key": target["key"], "go": target["go"],
         "assets": {name: {"sha256": sha256(output / name), "bytes": (output / name).stat().st_size}
                    for name in (target["binary"], NOTICES, source_name(target["revision"]))},
     }
@@ -228,14 +236,14 @@ def report(output, target):
 def release(args, work, output, pins=pinned):
     go = shutil.which("go")
     if not go:
-        raise SystemExit(f"Install native {GO}")
+        raise SystemExit("Install native Go")
     env = environment(work, Path(go).resolve(), args.proxy)
     toolchain = subprocess.run(["go", "env", "GOVERSION", "GOHOSTOS", "GOHOSTARCH", "GOROOT"], env=env,
                                check=True, capture_output=True, text=True).stdout.splitlines()
     platform = tuple(toolchain[1:3])
-    if toolchain[0] != GO or platform not in NEXT_TARGETS:
-        raise SystemExit(f"Install native {GO} for darwin/arm64, linux/amd64 or linux/arm64")
     target, patch = pins(platform)
+    if toolchain[0] != target["go"] or platform not in NEXT_TARGETS:
+        raise SystemExit(f"Install native {target['go']} for darwin/arm64, linux/amd64 or linux/arm64")
     env["CGO_ENABLED"] = target["cgo"]
 
     source = output / source_name(target["revision"])
@@ -248,7 +256,7 @@ def release(args, work, output, pins=pinned):
         require_sha256(binary, target["sha256"])
     binary.chmod(0o755)
     text = notices(tree / "LICENSE", Path(toolchain[3]), bundled_modules(binary, env), Path(env["GOMODCACHE"]),
-                   target["revision"])
+                   target["revision"], target["go"])
     (output / NOTICES).write_text(text)
     if "notices_sha256" in target:
         require_sha256(output / NOTICES, target["notices_sha256"])
