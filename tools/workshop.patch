@@ -1154,9 +1154,11 @@
 -    document.title = title ? title + " · Lavish" : loadTimeTitle;
 +    document.title = title || loadTimeTitle;
    }
-@@ -4388,2 +4174,70 @@
+@@ -4388,2 +4174,72 @@
    }
 +  if (msg.type === "workshop-tab" && event.ports[0] && !ended) {
++    workshopWorkspace = msg.workspace;
++    workshopReady.resolve();
 +    readyFrame = undefined;
 +    canvasContext = undefined;
 +    const port = event.ports[0],
@@ -1225,7 +1227,7 @@
 +    return;
 +  }
    const messageSequence = ++artifactMessageSequence;
-@@ -4432,4 +4286,23 @@
+@@ -4432,4 +4288,23 @@
    }
 +  if (msg.type === "alignment-focus") {
 +    try {
@@ -1250,7 +1252,7 @@
 -    enqueuePrompt(msg.prompt);
 +    enqueuePrompt(msg.prompt, null, msg.sendNow === true);
      // Queued from inside the artifact, where the closed dock is the only sign it landed.
-@@ -4710,16 +4583,2 @@
+@@ -4710,16 +4585,2 @@
  copySnapshotButton.onclick = copyDomSnapshot;
 -exportArtifactButton.onclick = exportArtifact;
 -shareArtifactButton.onclick = openShareDialog;
@@ -1267,16 +1269,22 @@
 -copyShareSiteIdButton.onclick = () => copyToButton(shareSiteIdInput.value, copyShareSiteIdButton, "Copy site ID");
 -shareGenerateInput.onchange = syncSharePasswordInput;
  endButton.onclick = () => {
-@@ -4762,4 +4621,2 @@
+@@ -4762,4 +4623,2 @@
        closeWhiteboard();
 -    } else if (!shareDialog.hidden) {
 -      closeShareDialog();
      } else if (revisionsDrawerOpen) {
-@@ -4845,7 +4702,73 @@
+@@ -4810,2 +4669,3 @@
+   socket.addEventListener("open", () => {
++    if (liveEventFailures && !ended) refreshWorkshop();
+     eventReconnectDelayMs = 500;
+@@ -4845,7 +4705,77 @@
 
 -events.set("reload", () => {
 -  resetFrame().then((reloaded) => {
 -    if (reloaded) refreshWhiteboardSource();
++let workshopWorkspace;
++const workshopReady = Promise.withResolvers();
 +let snapshotReads = 0;
 +let lastSuccessfulSnapshotRead = 0;
 +let failedSnapshotAfter = -1;
@@ -1297,6 +1305,8 @@
 +  const response = await fetch("/artifact/" + encodeURIComponent(key) + "/snapshot.json", { cache: "no-store" });
 +  if (!response.ok) throw Error("Could not read workshop revision");
 +  const snapshot = await response.json();
++  if (snapshot.workspace !== undefined) await workshopReady.promise;
++  if (snapshot.workspace !== workshopWorkspace) throw Error("Snapshot belongs to another workshop");
 +  const { sequence } = snapshot;
 +  if (!Number.isSafeInteger(sequence) || sequence < minimum) throw Error("Workshop revision unavailable");
 +  if (sequence > workshopSeq) {
@@ -1350,6 +1360,10 @@
 +}
 +events.set("reload", () => refreshWorkshop());
  events.set("chrome-reload", (data) => reloadAfterServerRestart(String(data.reason || "")));
+@@ -4863,2 +4793,3 @@
+   noteAgentReply(entry.text);
++  if (!ended) refreshWorkshop();
+ });
 --- a/src/server.js
 +++ b/src/server.js
 @@ -50,9 +50,3 @@

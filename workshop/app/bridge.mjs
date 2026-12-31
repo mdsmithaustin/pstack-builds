@@ -130,6 +130,12 @@ export function editor(dir) {
       )
     }
     if (file === 'chrome-client.js') {
+      // A reload can be missed while disconnected, or once site/ has been replaced.
+      replace(
+        '    eventReconnectDelayMs = 500;',
+        '    if (liveEventFailures && !ended) events.get("reload")();\n    eventReconnectDelayMs = 500;',
+      )
+      replace('  noteAgentReply(entry.text);', '  noteAgentReply(entry.text);\n  if (!ended) events.get("reload")();')
       replace('"lavish-axi:panel-collapsed"', '"workshop:panel-collapsed"')
       // Check the local listener only across gaps in the editor's long poll.
       replace(
@@ -164,6 +170,7 @@ function renderPresence(state) {`,
       replace(
         message,
         `  if(msg.type==="workshop-tab" && event.ports[0] && !ended) {
+        workshopWorkspace=msg.workspace;
         const port=event.ports[0], slot="workshop:unsaved:"+key;
         port.onmessage=({data:{id,value}})=>{
           if(ended || artifactLoadToken!==messageToken)return port.close();
@@ -213,11 +220,11 @@ function renderPresence(state) {`,
       src = src.replace(/\bLavish\b/g, 'PStack Workshop')
       replace(
         'let agentPresence = "waiting";',
-        'let agentPresence = "waiting", workshopSeq = 0, focusBrief = "", answerDraft;',
+        'let agentPresence = "waiting", workshopSeq = 0, workshopWorkspace, workshopReady = Promise.withResolvers(), focusBrief = "", answerDraft;',
       )
       replace(
         '  if (msg.type === "lavish:queuePrompt") {',
-        '  if(msg.type==="alignment-focus") { focusBrief=String(msg.focus||""); answerDraft=msg.draft; }\n  if (msg.type === "lavish:queuePrompt") {',
+        '  if(msg.type==="alignment-focus") { focusBrief=String(msg.focus||""); answerDraft=msg.draft; workshopReady.resolve(); }\n  if (msg.type === "lavish:queuePrompt") {',
       )
       replace(
         '  const clean = { ...prompt };\n  delete clean[internalQueueKeyField];',
@@ -277,6 +284,8 @@ function renderPresence(state) {`,
   const response=await fetch('/artifact/'+encodeURIComponent(key)+'/snapshot.json',{cache:'no-store'});
   if(!response.ok)throw Error('Could not read workshop revision');
   const snapshot=await response.json();
+  await workshopReady.promise;
+  if(snapshot.workspace!==workshopWorkspace)throw Error('Snapshot belongs to another workshop');
   if(snapshot.sequence<=workshopSeq)return;
   workshopSeq=snapshot.sequence;
   postToFrame({type:'workshop-update',snapshot});
