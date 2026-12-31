@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFile, execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import fs from 'node:fs'
@@ -8,6 +8,7 @@ import { connect, createServer as createTcp } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright'
 
@@ -84,11 +85,12 @@ test('An occupied saved port leaves the review and the occupant unchanged', asyn
   const editor = path.join(cache, 'editor/dist/cli.mjs')
   const stockCli = path.join(cache, 'node_modules/lavish-axi/dist/cli.mjs')
   const workshop = (cmd, folder = dir, ...args) => JSON.parse(run([launcher, cmd, folder, ...args]))
-  const lavish = (cli, folder, port, ...args) => run([cli, ...args], {
+  const lavishEnv = (folder, port) => ({
     HOME: home, PATH: process.env.PATH,
     LAVISH_AXI_PORT: String(port), LAVISH_AXI_HOST: '127.0.0.1', LAVISH_AXI_LINK_HOST: '127.0.0.1',
     LAVISH_AXI_STATE_DIR: folder, LAVISH_AXI_TELEMETRY: '0',
   })
+  const lavish = (cli, folder, port, ...args) => run([cli, ...args], lavishEnv(folder, port))
   const stopEditor = (folder, port) => lavish(editor, folder + '/runtime', port, 'stop', '--port', String(port))
   const state = (folder = dir) => JSON.parse(fs.readFileSync(folder + '/state.json'))
 
@@ -182,6 +184,12 @@ test('An occupied saved port leaves the review and the occupant unchanged', asyn
   }
 
   const page = dir + '/site/index.html'
+  const listenerFile = dir + '/listener.json'
+  const servesSavedProposal = async () => {
+    const address = new URL(first.url).pathname
+    assert.match(await get(address), /<html/)
+    assert.match(await get(address.replace('/session/', '/artifact/') + '/snapshot.json'), /"title":"Saved title"/)
+  }
   for (const [name, occupy] of Object.entries(occupants)) {
     await t.test(name, async () => {
       if (state().ended) workshop('reopen')
@@ -192,26 +200,30 @@ test('An occupied saved port leaves the review and the occupant unchanged', asyn
         for (const cmd of ['open', 'reopen', 'close']) await refuse(cmd)
         for (const cmd of ['reopen', 'close']) await refuse(cmd, [packaged + '/workshop.mjs', cmd])
 
-        // A live listener turns open and reopen into status and is paused before close.
-        fs.writeFileSync(dir + '/listener.json', JSON.stringify({ pid: process.pid }))
-        try {
-          for (const cmd of ['open', 'reopen', 'close']) await refuse(cmd)
-        } finally {
-          fs.rmSync(dir + '/listener.json')
-        }
-
         fs.rmSync(page)
+        for (const cmd of ['open', 'reopen', 'close']) await refuse(cmd)
+
+        // A listener can outlive its editor while it generates a reply.
+        fs.writeFileSync(listenerFile, JSON.stringify({ pid: process.pid }))
         for (const cmd of ['open', 'reopen', 'close']) await refuse(cmd)
         assert.equal(await identity(), occupant)
       } finally {
         await stop()
       }
 
-      const resumed = workshop('open')
-      assert.deepEqual([resumed.url, resumed.key, resumed.proposal], [first.url, key, true])
-      assert.equal(JSON.parse(fs.readFileSync(resumed.design)).title, 'Saved title')
-      assert.match(await get(new URL(first.url).pathname), /<html/)
-      assert.equal(fs.existsSync(page), true)
+      try {
+        for (const cmd of ['open', 'reopen']) {
+          stopEditor(dir, port)
+          const resumed = workshop(cmd)
+          assert.deepEqual([resumed.url, resumed.key, resumed.proposal], [first.url, key, true])
+          assert.equal(resumed.listener.pid, process.pid)
+          assert.equal(JSON.parse(fs.readFileSync(resumed.design)).title, 'Saved title')
+          await servesSavedProposal()
+          assert.equal(fs.existsSync(page), true)
+        }
+      } finally {
+        fs.rmSync(listenerFile, { force: true })
+      }
       assert.equal(workshop('close').ended, true)
 
       const again = await occupy()
@@ -228,22 +240,76 @@ test('An occupied saved port leaves the review and the occupant unchanged', asyn
     })
   }
 
+  await t.test('an endless health response', async () => {
+    stopEditor(dir, port)
+    const chunk = Buffer.alloc(64 * 1024, 'x')
+    let sent = 0
+    const stop = await listen(createHttp((req, res) => {
+      const send = () => {
+        do sent += chunk.length
+        while (!res.destroyed && res.write(chunk))
+      }
+      res.on('drain', send)
+      send()
+    }), '127.0.0.1')
+    try {
+      for (const cmd of ['open', 'reopen', 'close']) {
+        sent = 0
+        await refuse(cmd)
+        // Socket buffers hold a few megabytes beyond what the command reads.
+        assert.ok(sent < 32 * 1024 * 1024, `${cmd} accepted ${sent} bytes`)
+      }
+    } finally {
+      await stop()
+    }
+  })
+
+  await t.test('a live listener waits for the session lock', async () => {
+    workshop(state().ended ? 'reopen' : 'open')
+    const id = await editorId()
+    const lock = dir + '/session.lock'
+    fs.writeFileSync(listenerFile, JSON.stringify({ pid: process.pid }))
+    try {
+      fs.mkdirSync(lock)
+      fs.writeFileSync(`${lock}/${process.pid}.test`, '')
+      for (const cmd of ['open', 'reopen'])
+        assert.throws(() => workshop(cmd), /Another workshop command is active/)
+      fs.rmSync(lock, { recursive: true })
+      const before = files()
+      for (const cmd of ['open', 'reopen']) assert.equal(workshop(cmd).url, first.url)
+      assert.deepEqual(files(), before)
+      assert.equal(await editorId(), id)
+    } finally {
+      fs.rmSync(lock, { recursive: true, force: true })
+      fs.rmSync(listenerFile)
+    }
+  })
+
   await t.test('unresponsive and stopped editors', async () => {
     workshop(state().ended ? 'reopen' : 'open')
-    const pid = Number(execFileSync('pgrep', ['-f', `server\\.mjs server --port ${port}$`], { encoding: 'utf8' }))
+    stopEditor(dir, port)
+    const server = spawn(process.execPath,
+      [path.join(cache, 'editor/dist/server.mjs'), 'server', '--port', String(port)],
+      { env: lavishEnv(dir + '/runtime', port), stdio: 'ignore' })
+    const exited = once(server, 'exit')
+    for (;;) {
+      if (await get().catch(() => null)) break
+      assert.equal(server.exitCode, null)
+      await delay(50)
+    }
     const id = await editorId()
-    process.kill(pid, 'SIGSTOP')
+    server.kill('SIGSTOP')
     try {
       for (const cmd of ['open', 'reopen', 'close']) await refuse(cmd)
     } finally {
-      process.kill(pid, 'SIGCONT')
+      server.kill('SIGCONT')
     }
     assert.equal(await editorId(), id)
     assert.equal(workshop('open').url, first.url)
     assert.equal(await editorId(), id)
 
-    process.kill(pid, 'SIGKILL')
-    await assert.rejects(async () => { for (;;) await get() })
+    server.kill('SIGKILL')
+    await exited
     assert.equal(workshop('close').ended, true)
     assert.equal(workshop('close').ended, true)
   })

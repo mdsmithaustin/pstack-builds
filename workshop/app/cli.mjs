@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { checkPort, run } from './session.mjs'
+import { run } from './session.mjs'
 import { route, listener, launch, pause, checkHost } from './responder.mjs'
 
 export async function dispatch(cmd, folder, args, methodPath) {
@@ -19,12 +19,10 @@ export async function dispatch(cmd, folder, args, methodPath) {
   const dir = path.resolve(folder)
   const opening = cmd === 'open' || cmd === 'reopen'
   if (target && !opening) throw Error('Select the harness when opening the workshop')
-  if (listener(dir)) {
-    // With a live listener, open and reopen only read status. They must not wait for its poll to release the lock.
-    if (opening) await checkPort(dir, cmd)
-    else if (cmd === 'close') await run('owner', dir, cmd)
+  if (['close', 'pause'].includes(cmd) && listener(dir)) {
+    if (cmd === 'close') await run('owner', dir, cmd)
+    await pause(dir)
   }
-  if (['close', 'pause'].includes(cmd)) await pause(dir)
   const live = listener(dir)
   const supervision = ['signal', 'watch', 'resolve', 'ack'].includes(cmd)
   if (live && cmd !== 'status' && !supervision) {
@@ -33,18 +31,12 @@ export async function dispatch(cmd, folder, args, methodPath) {
       throw Error('Pause the current listener before switching routes')
   }
   if (opening && target && !live) checkHost(target)
-  const result = await run(
-    cmd === 'pause' || (live && !supervision) ? 'status' : cmd,
-    dir,
-    arg,
-    figma,
-    plan,
-  )
+  const result = await run(cmd === 'pause' ? 'status' : cmd, dir, arg, figma, plan, live)
   if (cmd === 'signal') {
     if (result.event !== 'waiting') console.log('Workshop · ' + result.event)
     process.exit(0)
   }
   if (target?.watchFigma && !result.figma) throw Error('Link a Figma frame before watching')
-  result.listener = live || (opening && target ? await launch(dir, target, result.investigator, methodPath) : null)
+  result.listener = listener(dir) || (opening && target ? await launch(dir, target, result.investigator, methodPath) : null)
   console.log(JSON.stringify(result))
 }
