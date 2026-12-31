@@ -8,7 +8,7 @@ export function editor(dir) {
   const source = path.resolve('node_modules/lavish-axi'),
     out = dir + '/editor'
   const version = JSON.parse(fs.readFileSync(source + '/package.json')).version
-  if (version !== '0.1.100') throw Error('Verify editor integration for Lavish ' + version)
+  if (version !== '0.1.104') throw Error('Verify editor integration for Lavish ' + version)
   const cmd = out + '/dist/cli.mjs'
   fs.mkdirSync(out + '/dist', { recursive: true })
   for (const file of [

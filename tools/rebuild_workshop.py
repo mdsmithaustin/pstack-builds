@@ -23,19 +23,19 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKSHOP = ROOT / "workshop/app"
 TESTS = ROOT / "tests/workshop"
 REGISTRY = "https://registry.npmjs.org"
-REVISION = "952b80866d6076773667e1b2ff2abe22eb79fd97"
-SOURCE_SHA256 = "b9aeffaa6c9eb3cc8b5d48d8b14d72711fcbd8f94b72d209c6ae4eb75a0d37e1"
+REVISION = "f1929ced9c2112055661ae12619644a6ea25d332"
+SOURCE_SHA256 = "2c91ae53e59659bf35b7fc15354746cc0a94b0a6c5f842fad5eebdac4ad89cd9"
 PATCH = Path(__file__).with_name("workshop.patch")
-PATCH_SHA256 = "07d5ff0d9c9978e3b3b982ff97adc1aee4a0d6b537cca324dfe7dcd6783fb805"
-LAVISH_VERSION = "0.1.100"
+PATCH_SHA256 = "af27c2fa6fda7cb6c76224244e7ac6dfc187b511cac1f3b77e6688a3cf828b27"
+LAVISH_VERSION = "0.1.104"
 PNPM_VERSION = "11.1.1"
 LAVISH = f"lavish-axi-{LAVISH_VERSION}.tgz"
 RETAINED_EDITOR = f"https://github.com/mdsmithaustin/pstack-builds/releases/download/ci-inputs-lavish-axi-{LAVISH_VERSION}/{LAVISH}"
 PNPM = f"pnpm-{PNPM_VERSION}.tgz"
 PNPM_INTEGRITY = "sha512-0f319zxhe2T6GlaoHDyN/g6WbjOmAQqiVrUXrne+Idk+Ba/8DeGoOw5PKdVp9otEaujwaM1yR8C7PfD7TXvfmg=="
 NODE_VERSION = "v26.13.1"
-RELEASE_SHA256 = "6334dd84dde5cb83bb4bf07908af0b6e76fd46b9e0d59e8f40c94059d2cef923"
-REBUILT_SHA256 = "f146c40564dd04dfa214cf4d627d55a2b30d6a6456528265861a7aa5e7e518b5"
+RELEASE_SHA256 = "318bd6680acb1b4c49fd562be6564b656d588e700969161bbc2e866273144bd5"
+REBUILT_SHA256 = "b1302d6d7ef35d7bf6ca054b727ac9ec426a068a6904d6e9af91e00d510d3526"
 TELEMETRY = {
     "getBuildTimeUmamiHost": "https://a.kunchenguid.com",
     "getBuildTimeUmamiWebsiteID": "ec110e22-c6db-4987-947c-3de184766708",
