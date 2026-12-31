@@ -25,8 +25,8 @@ docker_options=(--rm --platform linux/amd64 --pull=never --user "$(id -u):$(id -
 
 ## Rebuild from the source asset
 
-Download `workshop-source-linux-x64-952b8086.tar.gz` from the PStack Builds release
-`workshop-linux-x64-7166bb68b`. Set `asset_dir` to the directory that holds it.
+Download `workshop-source-linux-x64-f1929ced.tar.gz` from a published
+`workshop-linux-x64-` release that carries it. Set `asset_dir` to the directory that holds it.
 Assembly needs networking disabled, so fetch and build in two steps.
 The fetch step checks the source bundle and fetches the pinned pnpm, the locked
 dependencies, and the runtime tarballs from npm. It skips the published Lavish package.
@@ -38,7 +38,7 @@ fetch_dir=$(mktemp -d)
 release_dir=$(mktemp -d)
 docker run "${docker_options[@]}" -v "$asset_dir:/asset:ro" -v "$fetch_dir:/out" "$image" \
   python3 -I /builds/tools/workshop-release /builds /out/inputs \
-  --source /asset/workshop-source-linux-x64-952b8086.tar.gz --fetch
+  --source /asset/workshop-source-linux-x64-f1929ced.tar.gz --fetch
 docker run "${docker_options[@]}" --network none -v "$fetch_dir/inputs:/inputs:ro" -v "$release_dir:/out" "$image" \
   python3 -I /builds/tools/workshop-release /builds /out/release --inputs /inputs
 ```
@@ -70,11 +70,12 @@ Set `image` and `docker_options` for one platform, then run the online collectio
 work=$(mktemp -d)
 docker run "${docker_options[@]}" -v "$work:/out" "$image" \
   python3 -B /builds/tools/rebuild_workshop.py collect /out/inputs
+mkdir "$work/builds"
 for name in candidate again; do
-  docker run "${docker_options[@]}" --network none -v "$work:/out" -v "$work/inputs:/inputs:ro" "$image" \
+  docker run "${docker_options[@]}" --network none -v "$work/builds:/out" -v "$work/inputs:/inputs:ro" "$image" \
     python3 -I /builds/tools/workshop-release /builds "/out/$name" --inputs /inputs --candidate
 done
-cmp "$work/candidate/candidate.json" "$work/again/candidate.json" && cat "$work/candidate/candidate.json"
+cmp "$work/builds/candidate/candidate.json" "$work/builds/again/candidate.json" && cat "$work/builds/candidate/candidate.json"
 ```
 
 ## Verify and distribute
@@ -89,11 +90,11 @@ Reject any digest mismatch or missing checksum output.
 shasum -a 256 "$release_dir"/release/*.tar.gz
 ```
 
-- `pstack-workshop-linux-x64.tar.gz` must match `92e323def135d36e77cabe17061fb63a6932de265a0a73be0a11475a79c9ac47`.
+- `pstack-workshop-linux-x64.tar.gz` must match `d9a598a3bc9a8cf68db4451449950dce7e141235544f8b983c97fa4454fd9ee0`.
   Keep the runtime intact with its licenses, notices, and editor build record.
   The included README describes the standalone pilot sample on Ubuntu.
   The build record keeps the Ubuntu release and toolchain and leaves out the builder kernel.
-- `workshop-source-linux-x64-952b8086.tar.gz` must match `078a2da07bc02f659d235348be00dfb50a24abb8ce2906949ce051366b5f480a`.
+- `workshop-source-linux-x64-f1929ced.tar.gz` must match `ca5b23bd9844e17d53701819240da68260b383f340684cb3930f3a63c3cad6f2`.
   Retain this builder input separately from the runtime. It contains the original
   source archive, its MIT license, and the pinned Linux pnpm index.
 
@@ -122,25 +123,13 @@ Use the same Docker image store type for saving and loading so image IDs match.
 To restore, check that SHA-256 and run `docker load -i linux-arm64-image.tar`.
 Stop unless `docker image inspect --format '{{.Id}}' "$image"` prints the ID above.
 
-Follow the steps above with these values. Use `workshop-source-linux-arm64-952b8086.tar.gz` from the
+Follow the steps above with these values. Use `workshop-source-linux-arm64-f1929ced.tar.gz` from the
 published `workshop-linux-arm64-` release as the source asset. The tag in `release.json` starts with
 `workshop-linux-arm64-`. The pnpm index differs by platform, so the x64 source asset cannot build ARM64.
 
-- `pstack-workshop-linux-arm64.tar.gz` must match `749ddef0f5ae9b11940401b11d8c337661da6c0b0661e2bbeb5baa3ec95c2c65`.
+- `pstack-workshop-linux-arm64.tar.gz` must match `e0c75313a5e07bc25b7e3b766bd6c5eea3e313ddcf65d9e25e2e4b0da818121f`.
   Its README names Ubuntu 24.04 ARM64, and its build record names `linux` and `arm64`.
-- `workshop-source-linux-arm64-952b8086.tar.gz` must match `bb6ee48d7ed1eae1f0635cf2ffa4b49365243f45a400d73c98fa19944c458450`.
+- `workshop-source-linux-arm64-f1929ced.tar.gz` must match `74a34e0bd253fb66195170c69ee153510b9efd0db2cc015eeaa4cc08b63430b8`.
   It holds the same source archive as the x64 asset and the ARM64 pnpm index.
 
-For the first ARM64 release, collect the staging on the ARM64 image with networking enabled.
-
-```bash
-staging_dir=$(mktemp -d)
-docker run "${docker_options[@]}" -v "$staging_dir:/out" "$image" \
-  python3 -I /builds/tools/rebuild_workshop.py collect /out/staging
-```
-
-Stop unless it prints source store inventory SHA-256
-`29d08ae4c6ffda98ab9c5743671e6fc99acfafa9643205de49fab47d629b8d61`. Build the inputs directory as
-[Build from local inputs](#build-from-local-inputs) describes. Copy `source/` whole. Copy to
-`reference/` only the tarballs that `workshop/app/package-lock.json` locks, without the published editor.
 Test open, edit, save, and reopen with the runtime on a clean Ubuntu ARM64 host.
