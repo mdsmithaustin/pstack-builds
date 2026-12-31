@@ -83,6 +83,15 @@ const answer = z.strictObject({
     )
     .optional(),
 })
+const batch = z
+  .array(z.looseObject({
+    uid: z.string().min(1),
+    prompt: z.string(),
+    tag: z.string(),
+    attachments: z.array(z.unknown()).optional(),
+  }))
+  .min(1)
+  .refine((items) => new Set(items.map((item) => item.uid)).size === items.length)
 function changed(a, b) {
   const diff = (...fields) => fields.some((k) => json(a[k]) !== json(b[k]))
   const ids = []
@@ -443,6 +452,26 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     return decode(output)
   }
   const current = () => state.draft || state.base
+  const feedbackFile = () => dir + '/feedback-' + (state.rounds.length + 1) + '.json'
+  // The batch leaves the editor before state.json records it, so an interruption can leave the only copy here.
+  function savedFeedback() {
+    if (state.pending) return
+    const saved = feedbackFile()
+    const copies = [saved, saved + '.new'].filter((copy) => fs.existsSync(copy))
+    if (!copies.length) return
+    if (copies.length === 1 && copies[0] === saved)
+      try {
+        return {
+          feedback: batch.parse(parse(saved)),
+          message: 'Saved feedback is not applied yet. Pause an active listener, then run next DIR.',
+        }
+      } catch {}
+    return {
+      message:
+        'Saved feedback is incomplete or conflicting. Keep every copy of ' + copies.join(' and ') +
+        '. Pause an active listener, leave one complete batch at ' + saved + ', then run next DIR.',
+    }
+  }
   function exampleAt(model, focus) {
     if (focus?.revision !== state.key || focus.focus !== 'Interview' || focus.question !== focus.focused) return
     const q = ready(model).find(q => q.id === focus.focused)
@@ -467,6 +496,12 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     potetoReturn:
       state.returnKey === state.key && !state.draft && !state.pending ? dir + '/poteto.md' : undefined,
     pending: state.pending?.feedback,
+    savedFeedback: savedFeedback()?.message,
+    replyPending: state.receipt && 'Reply unconfirmed. ' +
+      (state.ended
+        ? 'Review ended. At the operator’s request, run reopen DIR and check Conversation. '
+        : 'Pause an active listener, then check Conversation. ') +
+      'If the reply is missing, run next DIR. If it is there, next DIR sends it again.',
     followUp: state.followUp,
     checkRequest: state.checkRequest,
     investigator: state.investigation?.target,
@@ -557,6 +592,8 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     }
     persist()
     if (!preview) {
+      if (!state.pending)
+        for (const name of ['pending.json', 'request.json']) fs.rmSync(dir + '/' + name, { force: true })
       save(dir + '/current.json', JSON.stringify(m, null, 2))
       save(
         dir + '/handoff.md',
@@ -596,6 +633,12 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     )
   }
   if (cmd === 'status') return status()
+  if (!['open', 'reopen', 'export'].includes(cmd)) {
+    const saved = cmd !== 'next' && cmd !== 'listen' && savedFeedback()
+    if (saved) throw Error(saved.message)
+    // publish writes the page last, so an older sequence there means it was interrupted.
+    if (!fs.existsSync(file) || !read(file).includes('"sequence":' + state.sequence + ',')) publish()
+  }
   if (cmd === 'illustrate') {
     if (state.ended || status().key !== arg.key) return status()
     const id = arg.id
@@ -923,8 +966,6 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
           .map((o) => '#' + o.uid + ' · ' + o.verdict + ' — ' + o.reason),
       ].join('\n')
     publish()
-    fs.rmSync(dir + '/pending.json', { force: true })
-    fs.rmSync(dir + '/request.json', { force: true })
     await receipt()
     return { ...status(), reply }
   }
@@ -1155,38 +1196,43 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     return status()
   }
   if (cmd === 'next' || cmd === 'listen') {
-    if (
-      cmd === 'listen' &&
-      !state.ended &&
-      !state.pending &&
-      (state.followUp?.kind === 'pending' || state.checkRequest?.route === 'auto')
-    )
-      return status()
-    if (state.pending || state.ended) return status()
-    const seconds = z.coerce
-      .number()
-      .int()
-      .min(1)
-      .max(3600)
-      .parse(arg || 90)
-    const { client, absolute, origin } = await connection()
-    const query = new URLSearchParams({ file: absolute, timeoutMs: String(seconds * 1000) })
-    const response = await client.fetchJson(origin + '/api/poll?' + query, { retries: 0 })
-    if (response.code === 'LISTENER_REPLACED') throw Error('Workshop listener replaced')
-    const { session, prompts, artifact_failures } = client.createPollOutput({ file: absolute, response })
-    if (session.session_ended || session.status === 'ended') {
-      state.ended = true
-      persist()
+    if (state.pending) return status()
+    const saved = savedFeedback()
+    if (saved && !saved.feedback) throw Error(saved.message)
+    let feedback = saved?.feedback
+    if (!feedback) {
+      if (
+        cmd === 'listen' &&
+        !state.ended &&
+        (state.followUp?.kind === 'pending' || state.checkRequest?.route === 'auto')
+      )
+        return status()
+      if (state.ended) return status()
+      const seconds = z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(3600)
+        .parse(arg || 90)
+      const { client, absolute, origin } = await connection()
+      const query = new URLSearchParams({ file: absolute, timeoutMs: String(seconds * 1000) })
+      const response = await client.fetchJson(origin + '/api/poll?' + query, { retries: 0 })
+      if (response.code === 'LISTENER_REPLACED') throw Error('Workshop listener replaced')
+      const { session, prompts, artifact_failures } = client.createPollOutput({ file: absolute, response })
+      if (session.session_ended || session.status === 'ended') {
+        state.ended = true
+        persist()
+      }
+      if (!prompts?.length) return { ...status(), event: session.status, artifact_failures }
+      const seen = new Set()
+      feedback = prompts.map((item, i) => {
+        let uid = String(item.uid || 'item-' + i)
+        while (seen.has(uid)) uid += '-'
+        seen.add(uid)
+        return { ...item, uid }
+      })
+      save(feedbackFile(), JSON.stringify(feedback, null, 2))
     }
-    if (!prompts?.length) return { ...status(), event: session.status, artifact_failures }
-    const seen = new Set()
-    const feedback = prompts.map((item, i) => {
-      let uid = String(item.uid || 'item-' + i)
-      while (seen.has(uid)) uid += '-'
-      seen.add(uid)
-      return { ...item, uid }
-    })
-    save(dir + '/feedback-' + (state.rounds.length + 1) + '.json', JSON.stringify(feedback, null, 2))
     const reviews = [],
       outcomes = []
     let model = structuredClone(current()),
