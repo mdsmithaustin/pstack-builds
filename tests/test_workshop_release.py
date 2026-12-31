@@ -14,10 +14,10 @@ import unittest
 
 CLI = Path(__file__).resolve().parents[1] / "tools/workshop-release"
 LINUX = {
-    "x86_64": dict(name="linux-x64", system="Ubuntu 24.04 x86-64", arch="x64",
+    "x86_64": dict(name="linux-x64", system="Ubuntu 26.04 x86-64", arch="x64",
                    runtime="d9a598a3bc9a8cf68db4451449950dce7e141235544f8b983c97fa4454fd9ee0",
                    source="ca5b23bd9844e17d53701819240da68260b383f340684cb3930f3a63c3cad6f2"),
-    "aarch64": dict(name="linux-arm64", system="Ubuntu 24.04 ARM64", arch="arm64",
+    "aarch64": dict(name="linux-arm64", system="Ubuntu 26.04 ARM64", arch="arm64",
                     runtime="e0c75313a5e07bc25b7e3b766bd6c5eea3e313ddcf65d9e25e2e4b0da818121f",
                     source="74a34e0bd253fb66195170c69ee153510b9efd0db2cc015eeaa4cc08b63430b8"),
 }
@@ -154,7 +154,7 @@ class WorkshopRelease(unittest.TestCase):
             self.assertIn(linux["system"], readme)
             self.assertNotIn("Mac", readme)
             self.assertEqual((build["toolchain"]["os"], build["toolchain"]["arch"]), ("linux", linux["arch"]))
-            self.assertEqual(build["os_baseline"], "Ubuntu 24.04.5 LTS")
+            self.assertEqual(build["os_baseline"], "Ubuntu 26.04.1 LTS")
             self.assertNotIn("host", build)
 
     def test_each_linux_target_ships_its_own_pins_and_readme(self):

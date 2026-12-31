@@ -67,7 +67,7 @@ def trial(image, recipe):
         """, f"src={inputs},dst=/home/ubuntu", network="bridge")
         if not all(re.fullmatch("[a-f0-9]{64}", digest) for digest in (store, reference)):
             raise ValueError("Invalid inventory digest")
-        if baseline != "24.04" or not re.fullmatch("[0-9]+", abi):
+        if baseline != "26.04" or not re.fullmatch("[0-9]+", abi):
             raise ValueError("Unexpected build environment")
         print(f"Ubuntu {baseline} {PLATFORM}, Node ABI {abi}")
         print(f"Store SHA-256 {store}\nReference SHA-256 {reference}")

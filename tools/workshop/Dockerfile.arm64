@@ -1,4 +1,4 @@
-FROM ubuntu@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+FROM ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git openssh-client ca-certificates python3 curl make patch xz-utils unzip build-essential jq && rm -rf /var/lib/apt/lists/*
 ADD --checksum=sha256:89e1853138db51e8b82d3e98ba9c0d3f2956a28e5e55ea1b7e12d25aae92d5dd https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-arm64.tar.xz /tmp/node.tar.xz
 RUN tar -xJf /tmp/node.tar.xz --strip-components=1 -C /usr/local && rm /tmp/node.tar.xz

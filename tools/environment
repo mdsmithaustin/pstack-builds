@@ -11,15 +11,17 @@ TOOLS = Path(__file__).resolve().parent
 PLATFORM = "linux/amd64"
 ARCHIVE = "linux-image.tar"
 PROBE = r"""
-import json, os, platform, socket, subprocess
+import json, os, platform, socket, subprocess, sys
 from pathlib import Path
 
 status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
 if os.getuid() == 0 or int(status["CapEff"], 16) or len(Path("/proc/net/route").read_text().splitlines()) > 1:
     raise SystemExit("Expected a nonroot process without capabilities and no external routes")
 release = platform.freedesktop_os_release()
-if (release["ID"], release["VERSION_ID"], platform.machine()) != ("ubuntu", "24.04", "x86_64"):
-    raise SystemExit("Expected Ubuntu 24.04 x86-64")
+if (release["ID"], release["VERSION_ID"], platform.machine()) != ("ubuntu", "26.04", "x86_64"):
+    raise SystemExit("Expected Ubuntu 26.04 x86-64")
+if sys.version_info < (3, 14):
+    raise SystemExit("Expected Python 3.14 or later")
 node = subprocess.check_output(["node", "-p", "process.version + ' ' + process.versions.modules"], text=True)
 if node.strip() != "v26.13.1 147":
     raise SystemExit("Unexpected Node version or ABI")
@@ -35,7 +37,7 @@ except OSError as error:
     tcp = str(error)
 else:
     raise SystemExit("External TCP succeeded")
-print(json.dumps(dict(uid=os.getuid(), dnsDenied=dns, tcpDenied=tcp)), flush=True)
+print(json.dumps(dict(uid=os.getuid(), python=platform.python_version(), dnsDenied=dns, tcpDenied=tcp)), flush=True)
 subprocess.run(["dpkg-query", "-W", "-f=${binary:Package}\t${Version}\n"], check=True)
 """
 
@@ -88,7 +90,7 @@ def exercise(directory):
     evidence, packages = probe(image)
     if packages != (directory / "packages.tsv").read_bytes():
         raise ValueError("Installed packages differ from the inventory")
-    return dict(image=image, platform=PLATFORM, ubuntu="24.04", node="26.13.1", abi=147,
+    return dict(image=image, platform=PLATFORM, ubuntu="26.04", node="26.13.1", abi=147,
                 network="none", capDrop="ALL", **evidence)
 
 

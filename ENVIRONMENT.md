@@ -41,13 +41,10 @@ Stop on a nonzero exit. The command checks the digests before Docker loads the
 untagged image. It runs the expected image ID without pulls or host mounts and
 compares the installed packages with the inventory.
 
-Save the JSON report. Check for Ubuntu 24.04 on Linux AMD64, Node 26.13.1,
+Save the JSON report. Check for Ubuntu 26.04 on Linux AMD64, Python 3.14 or later, Node 26.13.1,
 ABI 147, a nonzero UID, network `none`, dropped capabilities `ALL`, and both
 DNS and TCP errors. This trial leaves the image in Docker. It does not qualify
 either product for release.
-
-The image runs the release tools with Ubuntu 24.04's Python 3.12, below the minimum in
-[`toolchain.json`](toolchain.json). Moving it needs a new base image and new retained media.
 
 ## Test the round trip
 

@@ -14,9 +14,9 @@
     "node-release": "26.13.1",
     "npm-release": "11.20.0",
     "pnpm": "11.1.1",
-    "python-image": "3.12",
     "python-release": "3.14.7",
     "tlc": "1.7.4",
-    "ubuntu-release": "24.04"
+    "ubuntu-release": "26.04",
+    "ubuntu-runner": "24.04"
   }
 }

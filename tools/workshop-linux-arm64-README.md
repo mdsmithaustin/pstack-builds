@@ -1,6 +1,6 @@
 # Edit the sample brief on Ubuntu
 
-Use Node 26.13.1 on Ubuntu 24.04 ARM64 and a browser.
+Use Node 26.13.1 on Ubuntu 26.04 ARM64 and a browser.
 Workshop selects a free local port. You need no package manager, prepared
 cache or network access beyond loopback.
 This offline pilot is for one reviewer. Keep the extracted folder private.
