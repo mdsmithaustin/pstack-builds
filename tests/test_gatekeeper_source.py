@@ -136,12 +136,15 @@ class SourceSelection(unittest.TestCase):
 
 
 class RebasedPatch(unittest.TestCase):
-    def test_rebased_patch_changes_the_same_files_without_context_free_insertions(self):
+    def test_rebased_patch_adds_only_the_custody_files_without_context_free_insertions(self):
         old, new = ((TOOLS / "gatekeeper" / name).read_text() for name in ("anyharness.patch", PATCH.name))
 
         def files(text):
-            return [line for line in text.splitlines() if line.startswith("diff --git ")]
-        self.assertEqual(files(new), files(old))
+            return {line.split(" b/")[1] for line in text.splitlines() if line.startswith("diff --git ")}
+        self.assertEqual(files(new) - files(old), {
+            "internal/branchsync/pstack_custody.go", "internal/cli/pstack_custody.go",
+            "internal/cli/pstack_custody_test.go", "internal/db/pstack_custody.go"})
+        self.assertLessEqual(files(old), files(new))
         context_free = runpy.run_path(str(TOOLS / "gatekeeper-release"))["CONTEXT_FREE"]
         self.assertRegex(old.encode(), context_free)
         self.assertNotRegex(new.encode(), context_free)

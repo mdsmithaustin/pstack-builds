@@ -180,8 +180,14 @@ shasum -a 256 "$source"
 The builder recognizes the source by its SHA-256 and refuses any other archive. It also refuses a patch
 that inserts lines without context into the `46f4b652` source, because Git could insert them at the wrong places.
 
+The `46f4b652` patch adds `pstack-custody HOME`. PStack calls it on a stopped gate before a switch.
+It prints one JSON object with `schema`, `repository`, `main`, `origin_sha256`, and `held`. An empty `held` means
+the gate owns no unfinished or unpublished work. A nonzero exit means unknown, and PStack must not switch.
+The command writes nothing to the gate. It reads gates from `0.1.0` onward and refuses a database that a later version changed.
+Change `schema` when the meaning of a field changes.
+
 To move to a later upstream commit, commit the patched `46f4b652` tree and cherry-pick that commit onto the new one.
-Write the new patch with `git diff --binary -U3`. Add the commit and its archive digest to `SOURCES` in
+Write the new patch with `git diff --binary -U3`. The `TestPstackCustody` tests must pass on the new commit. Add the commit and its archive digest to `SOURCES` in
 `tools/gatekeeper-release`.
 
 The builder picks Go from the version. `0.1.0` and `0.1.1` need Go 1.25.0, and every other version needs Go 1.27.5.

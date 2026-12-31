@@ -1,5 +1,5 @@
 diff --git a/cmd/no-mistakes/main.go b/cmd/no-mistakes/main.go
-index 80ff1a7f..29f35aca 100644
+index 80ff1a7f..13078746 100644
 --- a/cmd/no-mistakes/main.go
 +++ b/cmd/no-mistakes/main.go
 @@ -7,11 +7,14 @@ import (
@@ -17,12 +17,19 @@ index 80ff1a7f..29f35aca 100644
  	"github.com/kunchenguid/no-mistakes/internal/paths"
  	"github.com/kunchenguid/no-mistakes/internal/shellenv"
  	"github.com/kunchenguid/no-mistakes/internal/telemetry"
-@@ -24,9 +27,99 @@ var prepareDaemonRunStdio = daemon.PrepareRunStdio
+@@ -24,9 +27,106 @@ var prepareDaemonRunStdio = daemon.PrepareRunStdio
  var runDaemon = daemon.RunRestartable
  
  func main() {
 +	if len(os.Args) == 3 && os.Args[1] == "pstack-check" {
 +		if err := cli.CheckPstack(os.Args[2]); err != nil {
++			fmt.Fprintln(os.Stderr, err)
++			os.Exit(2)
++		}
++		return
++	}
++	if len(os.Args) == 3 && os.Args[1] == "pstack-custody" {
++		if err := cli.ReportPstackCustody(os.Stdout, os.Args[2]); err != nil {
 +			fmt.Fprintln(os.Stderr, err)
 +			os.Exit(2)
 +		}
@@ -117,7 +124,7 @@ index 80ff1a7f..29f35aca 100644
  func run() int {
  	if handled, exitCode, err := shellenv.RunWindowsCooperativeCommandHelper(os.Args[1:]); handled {
  		if err != nil {
-@@ -47,6 +140,10 @@ func run() int {
+@@ -47,6 +147,10 @@ func run() int {
  		fmt.Fprintln(os.Stderr, err)
  		return 1
  	} else if ok {
@@ -128,7 +135,7 @@ index 80ff1a7f..29f35aca 100644
  		if err := os.Setenv("NM_HOME", root); err != nil {
  			fmt.Fprintln(os.Stderr, err)
  			return 1
-@@ -62,6 +159,10 @@ func run() int {
+@@ -62,6 +166,10 @@ func run() int {
  		return 1
  	} else if ok {
  		if root != "" {
@@ -139,7 +146,7 @@ index 80ff1a7f..29f35aca 100644
  			if err := os.Setenv("NM_HOME", root); err != nil {
  				fmt.Fprintln(os.Stderr, err)
  				return 1
-@@ -89,7 +190,7 @@ func run() int {
+@@ -89,7 +197,7 @@ func run() int {
  		return 0
  	}
  
@@ -148,7 +155,7 @@ index 80ff1a7f..29f35aca 100644
  
  	// Redirect slog to a file for interactive CLI commands so logs never
  	// leak into user-facing output. The daemon process sets up its own
-@@ -167,3 +268,21 @@ func cliLogWriter() io.Writer {
+@@ -167,3 +275,21 @@ func cliLogWriter() io.Writer {
  	}
  	return f
  }
@@ -383,6 +390,29 @@ index 8026ec79..152a5c5a 100644
  }
  
  func (p ReviewerProfile) Value() (driver.Value, error) {
+diff --git a/internal/branchsync/pstack_custody.go b/internal/branchsync/pstack_custody.go
+new file mode 100644
+index 00000000..d24f7da9
+--- /dev/null
++++ b/internal/branchsync/pstack_custody.go
+@@ -0,0 +1,17 @@
++package branchsync
++
++import (
++	"github.com/kunchenguid/no-mistakes/internal/db"
++)
++
++// PstackHeldRun returns the first run that still owns work a gate switch could
++// strand: an unfinished run, an active push, or a pipeline head that was
++// neither published nor returned.
++func PstackHeldRun(runs []*db.Run) *db.Run {
++	for _, run := range runs {
++		if !terminalRunStatus(run.Status) || run.PushActive || unpublishedPipelineHead(run) {
++			return run
++		}
++	}
++	return nil
++}
 diff --git a/internal/cli/axi_drive.go b/internal/cli/axi_drive.go
 index 2709cbde..bf18897e 100644
 --- a/internal/cli/axi_drive.go
@@ -467,6 +497,267 @@ index 7e08d32e..25684f87 100644
  				p, d, err := openResources()
  				if err != nil {
  					return err
+diff --git a/internal/cli/pstack_custody.go b/internal/cli/pstack_custody.go
+new file mode 100644
+index 00000000..426be739
+--- /dev/null
++++ b/internal/cli/pstack_custody.go
+@@ -0,0 +1,62 @@
++package cli
++
++import (
++	"crypto/sha256"
++	"encoding/json"
++	"fmt"
++	"io"
++	"io/fs"
++	"os"
++	"path/filepath"
++
++	"github.com/kunchenguid/no-mistakes/internal/branchsync"
++	"github.com/kunchenguid/no-mistakes/internal/db"
++	"github.com/kunchenguid/no-mistakes/internal/paths"
++)
++
++type pstackCustody struct {
++	Schema       int    `json:"schema"`
++	Repository   string `json:"repository"`
++	Main         string `json:"main"`
++	OriginSHA256 string `json:"origin_sha256"`
++	// Held names the work that blocks a switch. Empty means the gate can be left.
++	Held string `json:"held"`
++}
++
++// ReportPstackCustody tells the wrapper whether a stopped gate still owns work.
++// It never starts the daemon, migrates the database or writes to home. The
++// wrapper holds the daemon lock for the whole switch. An error means unknown,
++// and the wrapper must not switch.
++func ReportPstackCustody(w io.Writer, home string) error {
++	resolved, err := filepath.EvalSymlinks(home)
++	if err != nil || !filepath.IsAbs(home) || resolved != home {
++		return fmt.Errorf("expected an absolute gate home without links")
++	}
++	p := paths.WithRoot(home)
++	for _, path := range []string{p.Socket(), p.PIDFile(), p.HeldPushesFile(), p.DB() + "-wal", p.DB() + "-journal"} {
++		info, err := os.Lstat(path)
++		if os.IsNotExist(err) {
++			continue
++		}
++		running := path == p.Socket() || path == p.PIDFile()
++		if err != nil || info.Mode()&fs.ModeSymlink != 0 || running || info.Size() != 0 {
++			return fmt.Errorf("check pending gate state before switching: %s", filepath.Base(path))
++		}
++	}
++	if info, err := os.Lstat(p.DB()); err != nil || !info.Mode().IsRegular() {
++		return fmt.Errorf("missing gate database")
++	}
++	repos, runs, err := db.PstackCustody(p.DB())
++	if err != nil {
++		return err
++	}
++	if len(repos) != 1 {
++		return fmt.Errorf("expected one registration, found %d", len(repos))
++	}
++	report := pstackCustody{Schema: 1, Repository: repos[0].ID, Main: repos[0].WorkingPath,
++		OriginSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(repos[0].UpstreamURL)))}
++	if run := branchsync.PstackHeldRun(runs); run != nil {
++		report.Held = fmt.Sprintf("run %s on %q", run.ID, run.Branch)
++	}
++	return json.NewEncoder(w).Encode(report)
++}
+diff --git a/internal/cli/pstack_custody_test.go b/internal/cli/pstack_custody_test.go
+new file mode 100644
+index 00000000..13a0f9dc
+--- /dev/null
++++ b/internal/cli/pstack_custody_test.go
+@@ -0,0 +1,187 @@
++package cli
++
++import (
++	"bytes"
++	"crypto/sha256"
++	"database/sql"
++	"encoding/json"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/kunchenguid/no-mistakes/internal/db"
++	"github.com/kunchenguid/no-mistakes/internal/types"
++)
++
++const custodyOrigin = "https://example.com/acme/widget.git"
++
++func custodyGate(t *testing.T, statements ...string) string {
++	t.Helper()
++	home, err := filepath.EvalSymlinks(t.TempDir())
++	if err != nil {
++		t.Fatal(err)
++	}
++	path := filepath.Join(home, "state.sqlite")
++	d, err := db.Open(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := d.InsertRepoWithID("repo", "/work/widget", custodyOrigin, "main"); err != nil {
++		t.Fatal(err)
++	}
++	if err := d.Close(); err != nil {
++		t.Fatal(err)
++	}
++	raw, err := sql.Open("sqlite", path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, statement := range append(statements, `PRAGMA wal_checkpoint(TRUNCATE)`) {
++		if _, err := raw.Exec(statement); err != nil {
++			t.Fatalf("%s: %v", statement, err)
++		}
++	}
++	if err := raw.Close(); err != nil {
++		t.Fatal(err)
++	}
++	return home
++}
++
++func custodyRun(id, status string, active int, submitted, head, pushed, verified, returned string) string {
++	return fmt.Sprintf(`INSERT INTO runs (id, repo_id, branch, base_sha, created_at, updated_at, status, push_active,
++		submitted_head_sha, head_sha, last_pushed_sha, terminal_head_verified_at, custody_returned_at)
++		VALUES ('%s', 'repo', 'topic', 'base', 1, 1, '%s', %d, %s, '%s', %s, %s, %s)`,
++		id, status, active, submitted, head, pushed, verified, returned)
++}
++
++func files(t *testing.T, home string) map[string]string {
++	t.Helper()
++	entries, err := os.ReadDir(home)
++	if err != nil {
++		t.Fatal(err)
++	}
++	found := map[string]string{}
++	for _, entry := range entries {
++		data, err := os.ReadFile(filepath.Join(home, entry.Name()))
++		if err != nil {
++			t.Fatal(err)
++		}
++		found[entry.Name()] = fmt.Sprintf("%x", sha256.Sum256(data))
++	}
++	return found
++}
++
++func TestPstackCustodyReportsUnfinishedAndUnpublishedWork(t *testing.T) {
++	for name, tc := range map[string]struct {
++		run  string
++		held bool
++	}{
++		"unfinished":                 {custodyRun("r", "running", 0, "'a'", "a", "'a'", "1", "1"), true},
++		"unknown status":             {custodyRun("r", "parked", 0, "'a'", "a", "'a'", "1", "1"), true},
++		"push still active":          {custodyRun("r", "completed", 1, "'a'", "a", "'a'", "1", "1"), true},
++		"moved head never published": {custodyRun("r", "failed", 0, "'a'", "b", "NULL", "1", "NULL"), true},
++		"newer head than published":  {custodyRun("r", "failed", 0, "'a'", "c", "'b'", "1", "NULL"), true},
++		"older unpublished behind newer published": {custodyRun("r", "failed", 0, "'a'", "b", "NULL", "1", "NULL") + ";" +
++			custodyRun("s", "completed", 0, "'b'", "b", "'b'", "1", "NULL"), true},
++		"damaged push flag":      {custodyRun("r", "completed", 0, "'a'", "a", "'a'", "1", "NULL") + "; UPDATE runs SET push_active = 'false'", true},
++		"unverified final head":  {custodyRun("r", "failed", 0, "'a'", "a", "NULL", "NULL", "NULL"), true},
++		"published":              {custodyRun("r", "completed", 0, "'a'", "b", "'b'", "1", "NULL"), false},
++		"returned to the caller": {custodyRun("r", "failed", 0, "'a'", "b", "NULL", "NULL", "1"), false},
++		"unmoved and verified":   {custodyRun("r", "failed", 0, "'a'", "a", "NULL", "1", "NULL"), false},
++		"never submitted":        {custodyRun("r", "cancelled", 0, "NULL", "a", "NULL", "NULL", "NULL"), false},
++		// The wrapper's former list missed this final state and could never leave the gate.
++		"interrupted monitor": {custodyRun("r", string(types.RunCIMonitorInterrupted), 0, "'a'", "a", "'a'", "1", "NULL"), false},
++	} {
++		t.Run(name, func(t *testing.T) {
++			home := custodyGate(t, tc.run)
++			before := files(t, home)
++			var out bytes.Buffer
++			if err := ReportPstackCustody(&out, home); err != nil {
++				t.Fatal(err)
++			}
++			var got pstackCustody
++			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
++				t.Fatal(err)
++			}
++			want := pstackCustody{Schema: 1, Repository: "repo", Main: "/work/widget",
++				OriginSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(custodyOrigin)))}
++			if tc.held {
++				want.Held = `run r on "topic"`
++			}
++			if got != want {
++				t.Fatalf("got %+v, want %+v", got, want)
++			}
++			if after := files(t, home); fmt.Sprint(after) != fmt.Sprint(before) {
++				t.Fatalf("the check changed the gate: %v, want %v", after, before)
++			}
++		})
++	}
++}
++
++func TestPstackCustodyReadsEarlierDatabasesAndRefusesLaterOnes(t *testing.T) {
++	published := custodyRun("r", "completed", 0, "'a'", "a", "'a'", "1", "NULL")
++	for name, tc := range map[string]struct {
++		change, want string
++	}{
++		"0.1.x without the Copilot table":    {`DROP TABLE copilot_review_requests`, ""},
++		"earlier without an unrelated field": {`ALTER TABLE runs DROP COLUMN transcript_homes`, ""},
++		"later table":                        {`CREATE TABLE pending_work (id TEXT)`, "a later version added pending_work"},
++		"view in place of runs": {`ALTER TABLE runs RENAME TO copilot_old; CREATE VIEW runs AS SELECT * FROM copilot_old WHERE 0`,
++			"no runs table"},
++		"earlier without a needed field": {`ALTER TABLE runs DROP COLUMN custody_returned_at`, "custody_returned_at"},
++		"later run field":                {`ALTER TABLE runs ADD COLUMN held_by TEXT`, "a later version added runs.held_by"},
++		"later repository field":         {`ALTER TABLE repos ADD COLUMN held_by TEXT`, "a later version added repos.held_by"},
++		"no runs table":                  {`DROP TABLE runs`, "no runs table"},
++		"second registration": {`INSERT INTO repos (id, working_path, upstream_url, default_branch, created_at)
++			VALUES ('other', '/work/other', 'x', 'main', 1)`, "expected one registration, found 2"},
++	} {
++		t.Run(name, func(t *testing.T) {
++			var out bytes.Buffer
++			err := ReportPstackCustody(&out, custodyGate(t, published, tc.change))
++			if tc.want == "" {
++				if err != nil || !strings.Contains(out.String(), `"held":""`) {
++					t.Fatalf("got %q, %v", out.String(), err)
++				}
++			} else if err == nil || !strings.Contains(err.Error(), tc.want) || out.Len() != 0 {
++				t.Fatalf("got %q, %v, want %q", out.String(), err, tc.want)
++			}
++		})
++	}
++}
++
++func TestPstackCustodyRefusesPendingState(t *testing.T) {
++	for name, content := range map[string]string{
++		"socket": "", "daemon.pid": "", "held-pushes.jsonl": "{}\n", "state.sqlite-wal": "x", "state.sqlite-journal": "x",
++	} {
++		t.Run(name, func(t *testing.T) {
++			home := custodyGate(t)
++			if err := os.WriteFile(filepath.Join(home, name), []byte(content), 0o600); err != nil {
++				t.Fatal(err)
++			}
++			if err := ReportPstackCustody(&bytes.Buffer{}, home); err == nil || !strings.HasSuffix(err.Error(), name) {
++				t.Fatalf("got %v", err)
++			}
++		})
++	}
++	home := custodyGate(t)
++	link := filepath.Join(t.TempDir(), "link")
++	if err := os.Symlink(home, link); err != nil {
++		t.Fatal(err)
++	}
++	for _, path := range []string{link, "relative", filepath.Join(home, "missing")} {
++		if err := ReportPstackCustody(&bytes.Buffer{}, path); err == nil {
++			t.Fatalf("accepted %s", path)
++		}
++	}
++	if err := os.Rename(filepath.Join(home, "state.sqlite"), filepath.Join(home, "moved")); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink("moved", filepath.Join(home, "state.sqlite")); err != nil {
++		t.Fatal(err)
++	}
++	if err := ReportPstackCustody(&bytes.Buffer{}, home); err == nil {
++		t.Fatal("accepted a linked database")
++	}
++}
 diff --git a/internal/cli/reviewer_profile.go b/internal/cli/reviewer_profile.go
 index 164076e3..6ed8f431 100644
 --- a/internal/cli/reviewer_profile.go
@@ -944,6 +1235,143 @@ index 668e8fae..9a87d30b 100644
 +		return ""
 +	}
 +	return s.BaseSHA
++}
+diff --git a/internal/db/pstack_custody.go b/internal/db/pstack_custody.go
+new file mode 100644
+index 00000000..295998c1
+--- /dev/null
++++ b/internal/db/pstack_custody.go
+@@ -0,0 +1,131 @@
++package db
++
++import (
++	"database/sql"
++	"errors"
++	"fmt"
++	"net/url"
++	"os"
++	"path/filepath"
++)
++
++// PstackCustody reads the registrations and the run fields that decide custody
++// from a stopped gate. It changes no file, so the caller must hold the daemon
++// lock and rule out a write-ahead log first.
++//
++// A gate from an earlier version is readable while it has every column the
++// decision needs. A table or column this version does not know means a later
++// version wrote the gate, and its rules may differ.
++func PstackCustody(path string) (repos []*Repo, runs []*Run, err error) {
++	gate, err := openImmutable(path)
++	if err != nil {
++		return nil, nil, err
++	}
++	defer func() { err = errors.Join(err, gate.Close()) }()
++	if err := knownColumns(gate); err != nil {
++		return nil, nil, err
++	}
++
++	rows, err := gate.Query(`SELECT id, working_path, upstream_url FROM repos ORDER BY id`)
++	if err != nil {
++		return nil, nil, fmt.Errorf("read gate registrations: %w", err)
++	}
++	defer rows.Close()
++	for rows.Next() {
++		r := &Repo{}
++		if err := rows.Scan(&r.ID, &r.WorkingPath, &r.UpstreamURL); err != nil {
++			return nil, nil, fmt.Errorf("read gate registrations: %w", err)
++		}
++		repos = append(repos, r)
++	}
++	if err := rows.Err(); err != nil {
++		return nil, nil, fmt.Errorf("read gate registrations: %w", err)
++	}
++
++	// Anything but an integer zero counts as an active push.
++	runRows, err := gate.Query(`SELECT id, branch, status, typeof(push_active) <> 'integer' OR push_active <> 0, custody_returned_at, submitted_head_sha,
++		head_sha, last_pushed_sha, terminal_head_verified_at FROM runs ORDER BY id`)
++	if err != nil {
++		return nil, nil, fmt.Errorf("read gate runs: %w", err)
++	}
++	defer runRows.Close()
++	for runRows.Next() {
++		r := &Run{}
++		if err := runRows.Scan(&r.ID, &r.Branch, &r.Status, &r.PushActive, &r.CustodyReturnedAt, &r.SubmittedHeadSHA,
++			&r.HeadSHA, &r.LastPushedSHA, &r.TerminalHeadVerifiedAt); err != nil {
++			return nil, nil, fmt.Errorf("read gate runs: %w", err)
++		}
++		runs = append(runs, r)
++	}
++	if err := runRows.Err(); err != nil {
++		return nil, nil, fmt.Errorf("read gate runs: %w", err)
++	}
++	return repos, runs, nil
++}
++
++func openImmutable(path string) (*sql.DB, error) {
++	name := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&immutable=1"}
++	return sql.Open("sqlite", name.String())
++}
++
++// knownColumns compares the gate with a database this version just migrated.
++func knownColumns(gate *sql.DB) error {
++	dir, err := os.MkdirTemp("", "gate-schema-")
++	if err != nil {
++		return err
++	}
++	defer os.RemoveAll(dir)
++	current, err := Open(filepath.Join(dir, "state.sqlite"))
++	if err != nil {
++		return err
++	}
++	defer current.Close()
++	known, err := tableColumns(current.sql)
++	if err != nil {
++		return err
++	}
++	found, err := tableColumns(gate)
++	if err != nil {
++		return err
++	}
++	for _, table := range []string{"repos", "runs"} {
++		if found[table] == nil {
++			return fmt.Errorf("unrecognized gate database: no %s table", table)
++		}
++	}
++	for table, columns := range found {
++		if known[table] == nil {
++			return fmt.Errorf("unrecognized gate database: a later version added %s", table)
++		}
++		for column := range columns {
++			if !known[table][column] {
++				return fmt.Errorf("unrecognized gate database: a later version added %s.%s", table, column)
++			}
++		}
++	}
++	return nil
++}
++
++// tableColumns lists real tables only, so a view cannot stand in for one.
++func tableColumns(d *sql.DB) (map[string]map[string]bool, error) {
++	rows, err := d.Query(`SELECT t.name, c.name FROM sqlite_master t, pragma_table_info(t.name) c WHERE t.type = 'table'`)
++	if err != nil {
++		return nil, fmt.Errorf("read gate database schema: %w", err)
++	}
++	defer rows.Close()
++	tables := map[string]map[string]bool{}
++	for rows.Next() {
++		var table, column string
++		if err := rows.Scan(&table, &column); err != nil {
++			return nil, fmt.Errorf("read gate database schema: %w", err)
++		}
++		if tables[table] == nil {
++			tables[table] = map[string]bool{}
++		}
++		tables[table][column] = true
++	}
++	if err := rows.Err(); err != nil {
++		return nil, fmt.Errorf("read gate database schema: %w", err)
++	}
++	return tables, nil
 +}
 diff --git a/internal/db/reviewer_profile_test.go b/internal/db/reviewer_profile_test.go
 index 346a89e8..3ddf4b13 100644
