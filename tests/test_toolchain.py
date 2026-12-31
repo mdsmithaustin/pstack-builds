@@ -74,6 +74,15 @@ class Toolchain(unittest.TestCase):
         self.assertEqual([line for line in first if "nodejs.org" not in line],
                          [line for line in second if "nodejs.org" not in line])
 
+    def test_release_image_never_unpacks_with_gnu_tar(self):
+        """GNU tar in Ubuntu 26.04 fails under x86-64 emulation on an Apple silicon Mac."""
+        for name in ("tools/workshop/Dockerfile", "tools/workshop/Dockerfile.arm64", "GATEKEEPER-RELEASE.md",
+                     "tools/gate-rehearsal", "tools/workshop-rehearsal"):
+            with self.subTest(file=name):
+                text = (ROOT / name).read_text()
+                self.assertIn("bsdtar", text)
+                self.assertNotRegex(text, r"(?m)(^|RUN|&&|;)\s*tar -x")
+
     def test_app_lock_repeats_the_minimum(self):
         lock = json.loads((ROOT / "workshop/app/package-lock.json").read_text())
         self.assertEqual(lock["packages"][""]["engines"], {"node": ">=" + MINIMUM["node"]})
