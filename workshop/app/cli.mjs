@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { run } from './session.mjs'
+import { checkPort, run } from './session.mjs'
 import { route, listener, launch, pause, checkHost } from './responder.mjs'
 
 export async function dispatch(cmd, folder, args, methodPath) {
@@ -19,6 +19,11 @@ export async function dispatch(cmd, folder, args, methodPath) {
   const dir = path.resolve(folder)
   const opening = cmd === 'open' || cmd === 'reopen'
   if (target && !opening) throw Error('Select the harness when opening the workshop')
+  if (listener(dir)) {
+    // With a live listener, open and reopen only read status. They must not wait for its poll to release the lock.
+    if (opening) await checkPort(dir, cmd)
+    else if (cmd === 'close') await run('owner', dir, cmd)
+  }
   if (['close', 'pause'].includes(cmd)) await pause(dir)
   const live = listener(dir)
   const supervision = ['signal', 'watch', 'resolve', 'ack'].includes(cmd)
