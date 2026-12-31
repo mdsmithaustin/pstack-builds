@@ -32,7 +32,10 @@ from an amended patch, optionally adding Linux ARM64.
 
 See [Recover a local PStack candidate](BOOTSTRAP.md) for collection, signing, and authenticated offline restore.
 
-Run the recovery tests with Python 3.10 or later, Git, and OpenSSL installed.
+[`toolchain.json`](toolchain.json) holds the minimum and pinned toolchain versions. The recovery tests fail when
+another file disagrees. PStack holds the same minimums and warns weekly when they differ.
+
+Run the recovery tests with Python 3.14 or later, Git, and OpenSSL installed.
 
 ```sh
 python3 -B -m unittest discover -s tests -v

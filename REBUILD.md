@@ -6,7 +6,7 @@ It uses Ubuntu 24.04 on Linux x86-64 and Node 26.13.1.
 
 ## Run locally
 
-1. Use a trusted PStack Builds checkout with Python 3.10 or later, Git, OpenSSL, and local Docker.
+1. Use a trusted PStack Builds checkout with Python 3.14 or later, Git, OpenSSL, and local Docker.
    Docker must support Linux AMD64 containers, BuildKit, and `volume-subpath`.
 2. [Stage both source histories](COLLECT.md) in a private directory.
    Substitute the PR 700 merge SHA above for the example PStack SHA.

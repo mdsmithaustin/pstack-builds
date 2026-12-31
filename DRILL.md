@@ -10,7 +10,7 @@ Use this drill to check the Git histories for PStack Gatekeeper and PStack Works
    source_dir="$PWD/source"
    ```
 
-2. In the same shell, switch to a separate trusted PStack Builds checkout with Python 3.10 or later, Git, and OpenSSL. Keep its `tools/restore` and `BOOTSTRAP.md` together. Use private temporary storage on Linux or macOS with [exclusive rename support](BOOTSTRAP.md).
+2. In the same shell, switch to a separate trusted PStack Builds checkout with Python 3.14 or later, Git, and OpenSSL. Keep its `tools/restore` and `BOOTSTRAP.md` together. Use private temporary storage on Linux or macOS with [exclusive rename support](BOOTSTRAP.md).
 3. Disable networking. From the trusted checkout, pass the path to your staged directory.
 
    ```sh

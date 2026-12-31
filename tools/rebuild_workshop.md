@@ -1,7 +1,7 @@
 # Rebuild the PStack Workshop editor from source
 
 This probe exercises Lavish 0.1.104 at its npm release commit.
-Use Python 3.12 or later, Node 26.13.1 with npm, and curl.
+Use Python 3.14 or later, Node 26.13.1 with npm, and curl.
 The initial targets are Ubuntu 24.04 x86-64 and macOS arm64.
 On Ubuntu 24.04 the Node binary also needs `libatomic1`.
 Use a separate input directory per OS and architecture. Each command

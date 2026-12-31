@@ -2,7 +2,7 @@
 
 Use this procedure for PStack Gatekeeper and PStack Workshop trial media. Use synthetic files and temporary test keys for local rehearsals. Only the maintainer can approve a production restore. Get that approval before you restore production data.
 
-Keep a trusted copy of this guide, `tools/restore`, and the maintainer's public verification key independently of the media. The verifier requires Python 3.10 or later and the OpenSSL command line on a trusted Linux or macOS host.
+Keep a trusted copy of this guide, `tools/restore`, and the maintainer's public verification key independently of the media. The verifier requires Python 3.14 or later and the OpenSSL command line on a trusted Linux or macOS host.
 
 ## Collect approved inputs
 

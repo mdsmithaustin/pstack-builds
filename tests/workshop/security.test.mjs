@@ -99,3 +99,17 @@ test('check every directory leading to cached editor and dependency files', (t) 
   }
   assert.equal(JSON.parse(run('readiness')).status, 'incomplete')
 })
+
+test('the launcher refuses Node older than 24.11.0 and names the version it needs', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'old node-'))
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }))
+  const readiness = (node) => execFileSync(process.execPath, [
+    '--import', 'data:text/javascript,' + encodeURIComponent(
+      `Object.defineProperty(process.versions, 'node', { value: '${node}' })`),
+    launcher, 'readiness',
+  ], { env: { HOME: home, PATH: home }, encoding: 'utf8', stdio: 'pipe' })
+  for (const node of ['22.24.0', '24.10.0'])
+    assert.throws(() => readiness(node), /Workshop needs Node 24\.11\.0 or later/, node)
+  for (const node of ['24.11.0', '25.0.0', '26.13.1'])
+    assert.equal(JSON.parse(readiness(node)).status, 'not-prepared', node)
+})

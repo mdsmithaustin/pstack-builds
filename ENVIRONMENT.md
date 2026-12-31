@@ -1,7 +1,7 @@
 # Retain the Linux build image
 
 Use this local trial for PStack Gatekeeper and PStack Workshop. Run the commands
-from a trusted PStack Builds checkout on Linux or macOS with Python 3.10 or later.
+from a trusted PStack Builds checkout on Linux or macOS with Python 3.14 or later.
 Use a local Docker Engine with BuildKit and Linux AMD64 support. Use the same
 Docker image store type for collection and recovery so image IDs match.
 
@@ -45,6 +45,9 @@ Save the JSON report. Check for Ubuntu 24.04 on Linux AMD64, Node 26.13.1,
 ABI 147, a nonzero UID, network `none`, dropped capabilities `ALL`, and both
 DNS and TCP errors. This trial leaves the image in Docker. It does not qualify
 either product for release.
+
+The image runs the release tools with Ubuntu 24.04's Python 3.12, below the minimum in
+[`toolchain.json`](toolchain.json). Moving it needs a new base image and new retained media.
 
 ## Test the round trip
 

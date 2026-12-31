@@ -34,7 +34,7 @@ The driver deletes both temporary installations and archives on exit.
 
 ## Rehearse on Linux AMD64
 
-Use a trusted PStack Builds checkout with Python 3.10 or later, OpenSSL and local Docker.
+Use a trusted PStack Builds checkout with Python 3.14 or later, OpenSSL and local Docker.
 Enable Linux AMD64 containers and use the collector's Docker image store type.
 Keep inputs, logs and results private. Production signing and restore approval stay with the maintainer.
 
