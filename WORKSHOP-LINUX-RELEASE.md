@@ -92,7 +92,6 @@ Use an ARM64 host whose Docker runs linux/arm64 natively. Build the image once w
 `docker build --platform linux/arm64 --provenance=false --load -q - < tools/workshop/Dockerfile.arm64`.
 That definition differs from `tools/workshop/Dockerfile` only in the Node tarball. The ARM64 digests
 come from the retained image `sha256:2c34a378f5105e7cd2211024c2c83efbe1d58f7f2750e2a2f9c6b041f8ff20fd`.
-`tools/environment` retains only the AMD64 image, so keep this one with `docker save`.
 Check the digests below after any image change.
 
 ```bash
@@ -100,6 +99,12 @@ image=sha256:2c34a378f5105e7cd2211024c2c83efbe1d58f7f2750e2a2f9c6b041f8ff20fd
 docker_options=(--rm --platform linux/arm64 --pull=never --user "$(id -u):$(id -g)"
   -v "$PWD:/builds:ro")
 ```
+
+`tools/environment` retains only the AMD64 image. Save this one with
+`docker save -o linux-arm64-image.tar "$image"` and keep the archive's SHA-256 with it.
+Use the same Docker image store type for saving and loading so image IDs match.
+To restore, check that SHA-256 and run `docker load -i linux-arm64-image.tar`.
+Stop unless `docker image inspect --format '{{.Id}}' "$image"` prints the ID above.
 
 Follow the steps above with these values. Use `workshop-source-linux-arm64-952b8086.tar.gz` from the
 published `workshop-linux-arm64-` release as the source asset. The tag in `release.json` starts with
