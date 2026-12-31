@@ -12,8 +12,10 @@ import tarfile
 import tempfile
 
 REVISION = "91d52d7b96068808cfc2f49c872b81957028a3fc"
-SOURCE = "no-mistakes-91d52d7b.tar.gz"
-SOURCE_SHA256 = "b7c7215c84ec4c57c25b4d660bc11a8808eacebd85b8268a505116203894611d"
+SOURCES = {
+    REVISION: "b7c7215c84ec4c57c25b4d660bc11a8808eacebd85b8268a505116203894611d",
+    "46f4b652f05f35fcda211901efefd08d7ad57e9b": "052c10aa01cfd4395bb5461944bdebed79c3c4d5de0c221890d81f6d88ea6a0b",
+}
 PATCH_SHA256 = "e3ff70a7b2a22ed1e162ad214b686944add4f139b1e9d5ff8deb85ed21e57ccf"
 NOTICES = "pstack-gatekeeper-notices.txt"
 GO = "go1.25.0"
@@ -23,12 +25,12 @@ PACKAGES = ["cmd/no-mistakes", "internal/git", "internal/agent", "internal/confi
             "internal/daemon", "internal/db", "internal/pipeline/steps"]
 TARGETS = {
     ("darwin", "arm64"): dict(
-        tag="gatekeeper-macos-arm64-f640bc52f", pstack="f640bc52f3cbae02c189fe15e5dcdd5757a66551",
+        revision=REVISION, tag="gatekeeper-macos-arm64-f640bc52f", pstack="f640bc52f3cbae02c189fe15e5dcdd5757a66551",
         key="f7a0022e15820ca6aa090d15", cgo="1", binary="pstack-gatekeeper-darwin-arm64",
         sha256="0708c8dcab2b25ab116d14100867db6736a34fa8caedbacab190f1761a0a311c",
         notices_sha256="7110e7768fa795707e6b731359d1835aad930ea9ffeb1d851efed75c61d5332c"),
     ("linux", "amd64"): dict(
-        tag="gatekeeper-v0.1.0-linux-amd64",
+        revision=REVISION, tag="gatekeeper-v0.1.0-linux-amd64",
         key="4f75e91a893e1cd2e907b240", cgo="0", binary="pstack-gatekeeper-linux-amd64",
         sha256="e9041610f8d23a351fc2618f2a7af078c9490bc40c5274caaffb17494dd5b5c9",
         notices_sha256="c217041ae6380b469597effe8d641b1d9149c698d6e00884fcc7d726345bbc8e"),
@@ -37,6 +39,7 @@ VERSION = "0.1.0"
 UNAME = {("darwin", "arm64"): "Darwin arm64", ("linux", "amd64"): "Linux x86_64", ("linux", "arm64"): "Linux aarch64"}
 NEXT_TARGETS = (*TARGETS, ("linux", "arm64"))
 NEXT_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+CONTEXT_FREE = re.compile(rb"^@@ -0*[1-9][0-9]*,0+ ", re.MULTILINE)
 LICENSE_NAME = re.compile(r"([^.]+[-_])?(licen[cs]e|copying|notice)([.-].*)?", re.IGNORECASE)
 
 
@@ -51,36 +54,50 @@ def require_sha256(path, expected):
     return data
 
 
+def source_name(revision):
+    return f"no-mistakes-{revision[:8]}.tar.gz"
+
+
+def source_revision(archive):
+    digest = sha256(archive)
+    for revision, expected in SOURCES.items():
+        if digest == expected:
+            return revision
+    raise ValueError(f"SHA-256 mismatch: {archive.name} is not a pinned NoMistakes source")
+
+
 def pinned(platform):
     if platform not in TARGETS:
         raise SystemExit(f"Install native {GO} for darwin/arm64 or linux/amd64, or build linux/arm64 with --patch")
     return TARGETS[platform], require_sha256(PATCH, PATCH_SHA256)
 
 
-def next_target(platform, version, patch):
+def next_target(platform, version, patch, revision=REVISION):
+    if revision not in SOURCES:
+        raise ValueError(f"Not a pinned NoMistakes source: {revision}")
     if not NEXT_VERSION.fullmatch(version):
         raise ValueError(f"Use a version such as 0.1.1, not {version!r}")
     name = "-".join(platform)
     tag = f"gatekeeper-v{version}-{name}"
     darwin = platform == ("darwin", "arm64")
     inputs = "Darwin arm64" if darwin else f"{tag} {GO} CGO_ENABLED=0"
-    key = hashlib.sha256(f"{inputs} {SOURCE_SHA256}".encode() + patch).hexdigest()[:24]
-    return dict(tag=tag, key=key, cgo="1" if darwin else "0", binary=f"pstack-gatekeeper-{name}")
+    key = hashlib.sha256(f"{inputs} {SOURCES[revision]}".encode() + patch).hexdigest()[:24]
+    return dict(revision=revision, tag=tag, key=key, cgo="1" if darwin else "0", binary=f"pstack-gatekeeper-{name}")
 
 
-def source_key(platform, patch):
-    pin = f"{UNAME[platform]} {SOURCE_SHA256}".encode()
+def source_key(platform, patch, revision=REVISION):
+    pin = f"{UNAME[platform]} {SOURCES[revision]}".encode()
     return hashlib.sha256(pin + patch).hexdigest()[:24]
 
 
-def manifest(patch, version=VERSION, targets=None):
+def manifest(patch, version=VERSION, targets=None, revision=REVISION):
     return {
-        "schema": 1, "version": version, "go": GO.removeprefix("go"), "revision": REVISION,
-        "source": {"name": SOURCE, "sha256": SOURCE_SHA256},
+        "schema": 1, "version": version, "go": GO.removeprefix("go"), "revision": revision,
+        "source": {"name": source_name(revision), "sha256": SOURCES[revision]},
         "patch": {"name": PATCH.name, "sha256": hashlib.sha256(patch).hexdigest()},
         "targets": {
             "-".join(platform): {
-                "key": target["key"], "source_key": source_key(platform, patch),
+                "key": target["key"], "source_key": source_key(platform, patch, revision),
                 "binary": {"name": target["binary"], "sha256": target["sha256"]},
                 "notices": {"name": f"{target['binary']}-notices.txt", "sha256": target["notices_sha256"]},
             } for platform, target in (targets or TARGETS).items()
@@ -91,7 +108,9 @@ def manifest(patch, version=VERSION, targets=None):
 def checked(contract, patch):
     targets = {}
     try:
-        version = contract["version"]
+        version, revision = contract["version"], contract["revision"]
+        if revision not in SOURCES:
+            raise ValueError("Contract does not match a pinned source")
         for platform in NEXT_TARGETS:
             name = "-".join(platform)
             if platform not in TARGETS and name not in contract["targets"]:
@@ -100,10 +119,10 @@ def checked(contract, patch):
             binary, notices = pin["binary"]["sha256"], pin["notices"]["sha256"]
             if not all(re.fullmatch(r"[0-9a-f]{64}", digest) for digest in (binary, notices)):
                 raise ValueError("Invalid SHA-256 in contract")
-            targets[platform] = dict(next_target(platform, version, patch), sha256=binary, notices_sha256=notices)
+            targets[platform] = dict(next_target(platform, version, patch, revision), sha256=binary, notices_sha256=notices)
     except (KeyError, TypeError) as error:
         raise ValueError("Invalid Gatekeeper contract") from error
-    if type(contract.get("schema")) is not int or contract != manifest(patch, version, targets):
+    if type(contract.get("schema")) is not int or contract != manifest(patch, version, targets, revision):
         raise ValueError("Contract does not match the source, patch and version")
     return targets
 
@@ -147,8 +166,8 @@ def bundled_modules(binary, env):
     return sorted(modules.values())
 
 
-def notices(source_license, goroot, modules, cache):
-    sections = [("NoMistakes " + REVISION, source_license.read_text()),
+def notices(source_license, goroot, modules, cache, revision=REVISION):
+    sections = [("NoMistakes " + revision, source_license.read_text()),
                 (GO, (goroot / "LICENSE").read_text())]
     for module, version in modules:
         folder = cache / f"{escape(module)}@{version}"
@@ -159,11 +178,15 @@ def notices(source_license, goroot, modules, cache):
     return "".join(f"== {title}\n\n{text.strip()}\n\n" for title, text in sections)
 
 
-def build(archive, work, key, env, patch):
+def build(archive, work, target, env, patch):
     with tarfile.open(archive) as bundle:
         bundle.extractall(work, filter="data")
-    source = work / ("no-mistakes-" + REVISION)
-    subprocess.run(["git", "apply", "--no-index", "--unidiff-zero"], input=patch, cwd=source, env=env, check=True)
+    source = work / ("no-mistakes-" + target["revision"])
+    # The 0.1.x patch has no context. On another source, Git would insert its lines at the wrong places.
+    zero = ["--unidiff-zero"] if target["revision"] == REVISION else []
+    if not zero and CONTEXT_FREE.search(patch):
+        raise ValueError("Use a patch with context lines for this source")
+    subprocess.run(["git", "apply", "--no-index", *zero], input=patch, cwd=source, env=env, check=True)
     tests = subprocess.run(["go", "test", "-json", "-mod=readonly", "-count=1", "-run", "^TestPstack",
                             *("./" + package for package in PACKAGES)],
                            cwd=source, env=env, text=True, stdout=subprocess.PIPE)
@@ -175,7 +198,7 @@ def build(archive, work, key, env, patch):
               if event["Action"] == "pass" and event.get("Test")}
     if missing := set(PACKAGES) - passed:
         raise ValueError(f"No passing wrapper tests in {sorted(missing)}")
-    linker_flags = f"-X github.com/kunchenguid/no-mistakes/internal/ipc.PstackBuild={key}"
+    linker_flags = f"-X github.com/kunchenguid/no-mistakes/internal/ipc.PstackBuild={target['key']}"
     subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-ldflags", linker_flags,
                     "-o", work / "no-mistakes", "./cmd/no-mistakes"], cwd=source, env=env, check=True)
     return source
@@ -196,9 +219,9 @@ def rename_exclusive(staged, output):
 def report(output, target):
     provenance = {"pstack": target["pstack"]} if "pstack" in target else {}
     return {
-        "tag": target["tag"], **provenance, "revision": REVISION, "build_key": target["key"], "go": GO,
+        "tag": target["tag"], **provenance, "revision": target["revision"], "build_key": target["key"], "go": GO,
         "assets": {name: {"sha256": sha256(output / name), "bytes": (output / name).stat().st_size}
-                   for name in (target["binary"], NOTICES, SOURCE)},
+                   for name in (target["binary"], NOTICES, source_name(target["revision"]))},
     }
 
 
@@ -215,16 +238,17 @@ def release(args, work, output, pins=pinned):
     target, patch = pins(platform)
     env["CGO_ENABLED"] = target["cgo"]
 
-    source = output / SOURCE
+    source = output / source_name(target["revision"])
     shutil.copyfile(args.source, source)
-    require_sha256(source, SOURCE_SHA256)
-    tree = build(source, work, target["key"], env, patch)
+    require_sha256(source, SOURCES[target["revision"]])
+    tree = build(source, work, target, env, patch)
     binary = output / target["binary"]
     shutil.copyfile(work / "no-mistakes", binary)
     if "sha256" in target:
         require_sha256(binary, target["sha256"])
     binary.chmod(0o755)
-    text = notices(tree / "LICENSE", Path(toolchain[3]), bundled_modules(binary, env), Path(env["GOMODCACHE"]))
+    text = notices(tree / "LICENSE", Path(toolchain[3]), bundled_modules(binary, env), Path(env["GOMODCACHE"]),
+                   target["revision"])
     (output / NOTICES).write_text(text)
     if "notices_sha256" in target:
         require_sha256(output / NOTICES, target["notices_sha256"])
@@ -251,8 +275,8 @@ if __name__ == "__main__":
         parser.error("Use an existing proxy directory")
     pins = pinned
     if args.version:
-        patch = args.patch.read_bytes()
-        pins = lambda platform: (next_target(platform, args.version, patch), patch)
+        patch, revision = args.patch.read_bytes(), source_revision(args.source)
+        pins = lambda platform: (next_target(platform, args.version, patch, revision), patch)
     elif args.contract:
         pins = reviewed(json.loads(args.contract.read_bytes()), args.patch.read_bytes())
     os.umask(0o022)

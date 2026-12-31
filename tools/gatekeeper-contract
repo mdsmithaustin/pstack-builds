@@ -13,17 +13,21 @@ manifest = release["manifest"]
 
 def candidate(version, patch, inputs):
     targets = {}
+    reports = {name: json.loads((folder / "release.json").read_bytes()) for name, folder in inputs.items()}
+    revision, *others = {report["revision"] for report in reports.values()}
+    if others:
+        raise ValueError("Every target must be built from the same NoMistakes source")
     for name, folder in inputs.items():
         platform = tuple(name.split("-"))
-        target = release["next_target"](platform, version, patch)
+        target = release["next_target"](platform, version, patch, revision)
         report = release["report"](folder, target)
-        if json.loads((folder / "release.json").read_bytes()) != report:
+        if reports[name] != report:
             raise ValueError(f"{folder} was not built from this patch as version {version} or its assets changed")
-        release["require_sha256"](folder / release["SOURCE"], release["SOURCE_SHA256"])
+        release["require_sha256"](folder / release["source_name"](revision), release["SOURCES"][revision])
         assets = report["assets"]
         targets[platform] = dict(target, sha256=assets[target["binary"]]["sha256"],
                                  notices_sha256=assets[release["NOTICES"]]["sha256"])
-    return manifest(patch, version, targets)
+    return manifest(patch, version, targets, revision)
 
 
 def copy(source, output, expected):
@@ -50,7 +54,8 @@ def assemble_next(inputs, output, patch_path, version=None, reviewed=None):
 
 
 def copy_assets(inputs, output, contract):
-    copy(inputs["darwin-arm64"] / release["SOURCE"], output / release["SOURCE"], release["SOURCE_SHA256"])
+    source = contract["source"]
+    copy(inputs["darwin-arm64"] / source["name"], output / source["name"], source["sha256"])
     for name, target in contract["targets"].items():
         binary = output / target["binary"]["name"]
         copy(inputs[name] / binary.name, binary, target["binary"]["sha256"])

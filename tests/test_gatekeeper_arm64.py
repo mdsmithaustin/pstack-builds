@@ -32,7 +32,7 @@ class Arm64Build(unittest.TestCase):
         self.source = self.root / "source.tar.gz"
         with tarfile.open(self.source, "w:gz") as bundle:
             bundle.add(tree, tree.name)
-        self.tool["release"].__globals__["SOURCE_SHA256"] = sha256(self.source.read_bytes())
+        self.tool["SOURCES"][self.tool["REVISION"]] = sha256(self.source.read_bytes())
         (self.root / "goroot").mkdir()
         (self.root / "goroot/LICENSE").write_text("go bsd\n")
         self.patch = b"amended patch\n"
@@ -105,7 +105,7 @@ class Arm64Build(unittest.TestCase):
 
     def test_linux_arm64_source_key_names_aarch64(self):
         """GA-2: "Architecture-specific build and verification jobs.\""""
-        source = self.tool["release"].__globals__["SOURCE_SHA256"]
+        source = self.tool["SOURCES"][self.tool["REVISION"]]
         expected = sha256(f"Linux aarch64 {source}".encode() + self.patch)[:24]
         targets = {tuple(name.split("-")): dict(self.tool["next_target"](tuple(name.split("-")), "0.1.1", self.patch),
                                                 sha256="0" * 64, notices_sha256="1" * 64) for name in NAMES}
@@ -123,8 +123,7 @@ class Arm64Contract(unittest.TestCase):
         self.release = self.tool["release"]
         self.patch = self.root / "amended.patch"
         self.patch.write_bytes(b"amended patch\n")
-        self.release["SOURCE_SHA256"] = sha256(b"source")
-        self.release["next_target"].__globals__["SOURCE_SHA256"] = self.release["SOURCE_SHA256"]
+        self.release["SOURCES"][self.release["REVISION"]] = sha256(b"source")
         self.inputs = {name: self.build(name) for name in NAMES}
 
     def build(self, name, patch=b"amended patch\n", source=b"source"):
@@ -132,7 +131,7 @@ class Arm64Contract(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"pstack-gatekeeper-{name}").write_bytes(name.encode())
         (folder / self.release["NOTICES"]).write_bytes(f"{name} licenses".encode())
-        (folder / self.release["SOURCE"]).write_bytes(source)
+        (folder / self.release["source_name"](self.release["REVISION"])).write_bytes(source)
         key = self.release["next_target"](tuple(name.split("-")), "0.1.1", patch)["key"]
         (folder / "release.json").write_text(json.dumps({
             "tag": f"gatekeeper-v0.1.1-{name}", "revision": self.release["REVISION"], "build_key": key,

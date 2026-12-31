@@ -77,7 +77,7 @@ class GatekeeperContractFixture(unittest.TestCase):
         self.tool = runpy.run_path(str(CLI))
         release = self.tool["release"]
         self.inputs = {}
-        self.expected = {"anyharness.patch": release["PATCH"].read_bytes(), release["SOURCE"]: b"source"}
+        self.expected = {"anyharness.patch": release["PATCH"].read_bytes(), release["source_name"](release["REVISION"]): b"source"}
         for name, assets in CONTRACT["targets"].items():
             target = release["TARGETS"][tuple(name.split("-"))]
             folder = self.root / name
@@ -91,9 +91,9 @@ class GatekeeperContractFixture(unittest.TestCase):
             (folder / release["NOTICES"]).write_bytes(self.expected[notices])
             target["sha256"] = release["sha256"](folder / binary)
             target["notices_sha256"] = release["sha256"](folder / release["NOTICES"])
-        source = self.inputs["darwin-arm64"] / release["SOURCE"]
+        source = self.inputs["darwin-arm64"] / release["source_name"](release["REVISION"])
         source.write_bytes(self.expected[source.name])
-        release["SOURCE_SHA256"] = release["sha256"](source)
+        release["SOURCES"][release["REVISION"]] = release["sha256"](source)
         self.output = self.root / "output"
         self.output.mkdir()
 
