@@ -84,8 +84,17 @@ const answer = z.strictObject({
     .optional(),
 })
 const filled = z.string().trim().min(1)
-const hasContent = ({ prompt, attachments }) =>
-  !!attachments?.length || !!prompt.split('\n\nCanvas focus: ')[0].trim()
+const hasText = ({ prompt }) => !!prompt.split('\n\nCanvas focus: ')[0].trim()
+const image = z.looseObject({
+  id: filled,
+  type: z.literal('image'),
+  path: filled,
+  mime: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+  bytes: z.number().positive(),
+  width: z.number().nonnegative(),
+  height: z.number().nonnegative(),
+  name: z.string().optional(),
+})
 const batch = z
   .array(z.looseObject({
     uid: filled,
@@ -93,8 +102,8 @@ const batch = z
     selector: z.string(),
     tag: z.string(),
     text: z.string(),
-    attachments: z.array(z.looseObject({ id: filled, path: filled, mime: filled })).optional(),
-  }).refine(hasContent))
+    attachments: z.array(image).optional(),
+  }).refine((item) => hasText(item) || item.attachments?.some((saved) => fs.existsSync(saved.path))))
   .min(1)
   .refine((items) => new Set(items.map((item) => item.uid)).size === items.length)
 function changed(a, b) {
@@ -458,6 +467,7 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
   }
   const current = () => state.draft || state.base
   const feedbackFile = () => dir + '/feedback-' + (state.rounds.length + 1) + '.json'
+  const endedFile = () => dir + '/feedback-' + (state.rounds.length + 1) + '.ended'
   // The batch leaves the editor before state.json records it, so an interruption can leave the only copy here.
   function savedFeedback() {
     if (state.pending) return
@@ -502,11 +512,13 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
       state.returnKey === state.key && !state.draft && !state.pending ? dir + '/poteto.md' : undefined,
     pending: state.pending?.feedback,
     savedFeedback: savedFeedback()?.message,
-    replyPending: state.receipt && 'Reply unconfirmed. ' +
-      (state.ended
-        ? 'Review ended. At the operator’s request, run reopen DIR and check Conversation. '
-        : 'Pause an active listener, then check Conversation. ') +
-      'If the reply is missing, run next DIR. If it is there, next DIR sends it again.',
+    replyPending: state.receipt && (state.replyRefused && !state.ended
+      ? 'Reply not sent because the review ended. Pause an active listener, then run next DIR to collect any final message.'
+      : 'Reply unconfirmed. ' +
+        (state.ended
+          ? 'Review ended. At the operator’s request, run reopen DIR and check Conversation. '
+          : 'Pause an active listener, then check Conversation. ') +
+        'If the reply is missing, run next DIR. If it is there, next DIR sends it again.'),
     followUp: state.followUp,
     checkRequest: state.checkRequest,
     investigator: state.investigation?.target,
@@ -731,8 +743,10 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     const { session } = editor([file, ...(cmd === 'reopen' ? ['--reopen'] : [])])
     if (!session?.url || session.status === 'ended')
       throw Error('Review ended. Reopen only at the operator’s request.')
+    fs.rmSync(endedFile(), { force: true })
     state.url = session.url
     state.ended = false
+    delete state.replyRefused
     persist()
     return status()
   }
@@ -779,12 +793,20 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
       throw Error('Workshop session changed. Reopen the directory.')
     return { client, origin, absolute, key }
   }
+  function addReceipt(text) {
+    state.receipt = [state.receipt, text].filter(Boolean).join('\n\n')
+  }
   async function receipt() {
     if (!state.receipt || state.ended) return
     const { client, origin, absolute, key } = await connection()
     const text = await client.readAgentReplyStream(Readable.from([state.receipt]))
-    await client.postAgentReply(origin + '/api/' + key + '/agent-reply', text, absolute)
-    delete state.receipt
+    try {
+      await client.postAgentReply(origin + '/api/' + key + '/agent-reply', text, absolute)
+      delete state.receipt
+    } catch (error) {
+      if (error.code !== 'SESSION_ENDED') throw error
+      state.replyRefused = true
+    }
     persist()
   }
   finishPublication()
@@ -968,12 +990,12 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     )
     delete state.pending
     if (!state.ended)
-      state.receipt = [
+      addReceipt([
         reply,
         ...outcomes
           .filter((o) => o.reason !== reply)
           .map((o) => '#' + o.uid + ' · ' + o.verdict + ' — ' + o.reason),
-      ].join('\n')
+      ].join('\n'))
     publish()
     await receipt()
     return { ...status(), reply }
@@ -1197,9 +1219,9 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
       ),
     )
     const questions = current().questions.filter((q) => state.followUp.questions?.includes(q.id))
-    state.receipt = questions.length
+    addReceipt(questions.length
       ? roundText(questions)
-      : state.followUp.summary
+      : state.followUp.summary)
     publish()
     await receipt()
     return status()
@@ -1209,14 +1231,12 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     const saved = savedFeedback()
     if (saved && !saved.feedback) throw Error(saved.message)
     let feedback = saved?.feedback,
-      ended = false
-    if (feedback) {
-      const review = parse(dir + '/runtime/state.json').sessions[state.url.split('/').at(-1)]
-      ended = review.status === 'ended' && !review.prompts.length
-    } else {
+      ended = fs.existsSync(endedFile())
+    if (!feedback) {
       if (
         cmd === 'listen' &&
         !state.ended &&
+        !state.replyRefused &&
         (state.followUp?.kind === 'pending' || state.checkRequest?.route === 'auto')
       )
         return status()
@@ -1233,7 +1253,7 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
       if (response.code === 'LISTENER_REPLACED') throw Error('Workshop listener replaced')
       const { session, prompts, artifact_failures } = client.createPollOutput({ file: absolute, response })
       ended = session.session_ended || session.status === 'ended'
-      const messages = prompts?.filter(hasContent) ?? []
+      const messages = prompts?.filter((item) => hasText(item) || item.attachments?.length) ?? []
       if (!messages.length) {
         if (ended) {
           state.ended = true
@@ -1249,10 +1269,12 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
         return { ...item, uid }
       })
       save(feedbackFile(), JSON.stringify(feedback, null, 2))
+      if (ended) fs.writeFileSync(endedFile(), '')
     }
     if (ended) {
       state.ended = true
       persist()
+      fs.rmSync(endedFile(), { force: true })
     }
     const reviews = [],
       outcomes = []

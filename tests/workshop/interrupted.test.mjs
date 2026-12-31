@@ -23,15 +23,17 @@ async function review(t) {
   const opened = await session('open', path.join(import.meta.dirname, 'example.json'))
   const { origin, pathname } = new URL(opened.url)
   const id = pathname.split('/').at(-1)
-  t.after(() => {
-    execFileSync(process.execPath, [build + '/editor/dist/cli.mjs', 'stop', '--port', new URL(origin).port], {
+  const stop = () => execFileSync(process.execPath,
+    [build + '/editor/dist/cli.mjs', 'stop', '--port', new URL(origin).port], {
       stdio: 'ignore',
       env: { PATH: process.env.PATH, HOME: dir + '/home', LAVISH_AXI_STATE_DIR: dir + '/runtime', LAVISH_AXI_TELEMETRY: '0' },
     })
+  t.after(() => {
+    stop()
     fs.rmSync(root, { recursive: true, force: true })
   })
   return {
-    root, dir, at, json, session, opened,
+    root, dir, at, json, session, opened, stop,
     // The Conversation box posts the same request.
     async send(prompt, { endSession, ...item } = {}) {
       const response = await fetch(`${origin}/api/${id}/prompts`, {
@@ -54,6 +56,7 @@ async function review(t) {
       assert.equal(response.status, 200)
       return (await response.json()).attachment
     },
+    editorStatus: () => json('runtime/state.json').sessions[id].status,
     replies: text => json('runtime/state.json').sessions[id].chat
       .filter(entry => entry.role === 'agent' && entry.text.includes(text)).length,
     saved: n => json(`feedback-${n}.json`).map(item => item.prompt),
@@ -89,8 +92,7 @@ test('a retry returns the saved message before the next one', async t => {
   assert.equal(replies('Delivery can be retried.'), 1)
 })
 
-test('a kill after the feedback write keeps the message through every other command', async t => {
-  const { root, at, json, session, opened, send, saved, cli } = await review(t)
+function killAfterFeedback(root) {
   const kill = root + '/kill.mjs'
   fs.writeFileSync(kill, `import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
@@ -101,8 +103,13 @@ fs.renameSync = (from, to) => {
 }
 syncBuiltinESMExports()
 `)
+  return ['--import', kill]
+}
+
+test('a kill after the feedback write keeps the message through every other command', async t => {
+  const { root, at, json, session, opened, send, saved, cli } = await review(t)
   await send(first)
-  assert.equal(cli('next', '2', {}, ['--import', kill]).signal, 'SIGKILL')
+  assert.equal(cli('next', '2', {}, killAfterFeedback(root)).signal, 'SIGKILL')
   const state = fs.readFileSync(at('state.json'))
 
   const edit = root + '/edit.json'
@@ -144,7 +151,7 @@ test('a message saved as the review ends survives reopening', async t => {
 
 for (const [name, ending] of [['a final message', first], ['a final answer', 'Q1: B']]) {
   test(`${name} sent with Send & End survives a failed state write`, async t => {
-    const { json, session, send, saved, visit, block, unblock } = await review(t)
+    const { at, json, session, send, saved, visit, block, unblock } = await review(t)
     const leave = await visit()
     await send(ending, { endSession: true })
     block('state.json.new')
@@ -154,7 +161,11 @@ for (const [name, ending] of [['a final message', first], ['a final answer', 'Q1
     assert.deepEqual(saved(1), [ending])
     assert.ok(!json('state.json').ended)
 
+    // The editor rewrites its own state in place, so recovery can meet a partial file.
+    const editor = fs.readFileSync(at('runtime/state.json'))
+    fs.writeFileSync(at('runtime/state.json'), '')
     const recovered = await session('next', '1')
+    fs.writeFileSync(at('runtime/state.json'), editor)
     assert.equal(recovered.ended, true)
     if (ending === first) {
       assert.deepEqual(messages(recovered), [first])
@@ -166,19 +177,81 @@ for (const [name, ending] of [['a final message', first], ['a final answer', 'Q1
   })
 }
 
-test('recovery leaves a later final message for the next poll', async t => {
-  const { session, send, block, unblock } = await review(t)
-  await send(first)
-  block('pending.json')
+test('a kill before the ended state is saved keeps the final message', async t => {
+  const { root, session, send, visit, cli, replies } = await review(t)
+  const leave = await visit()
+  await send(first, { endSession: true })
+  assert.equal(cli('next', '2', {}, killAfterFeedback(root)).signal, 'SIGKILL')
+  const recovered = await session('next', '1')
+  assert.deepEqual(messages(recovered), [first])
+  await session('reply', answer(recovered.key))
+  assert.equal((await session('next', '1')).ended, true)
+  assert.equal(replies('Delivery can be retried.'), 0)
+  leave()
+})
+
+test('reopening continues a review whose final message was saved', async t => {
+  const { session, send, visit, block, unblock, replies } = await review(t)
+  const leave = await visit()
+  await send(first, { endSession: true })
+  block('state.json.new')
   await assert.rejects(session('next', '2'), /EISDIR/)
-  unblock('pending.json')
-  await send(second, { endSession: true })
+  unblock('state.json.new')
+  await session('reopen')
   const recovered = await session('next', '1')
   assert.deepEqual(messages(recovered), [first])
   assert.ok(!recovered.ended)
-  await session('reopen')
   await session('reply', answer(recovered.key))
-  assert.deepEqual(messages(await session('next', '1')), [second])
+  assert.equal(replies('Delivery can be retried.'), 1)
+  leave()
+})
+
+for (const [name, opening, blocked, text] of [
+  ['a message that needs a reply', first, 'pending.json', 'Delivery can be retried.'],
+  ['a locally handled answer', 'Q1: B', 'site/walkthrough.html.new', 'Q1'],
+]) {
+  test(`a later Send & End is collected after ${name}`, async t => {
+    const { json, session, send, visit, block, unblock, replies, editorStatus } = await review(t)
+    await send(opening)
+    block(blocked)
+    await assert.rejects(session('next', '2'), /EISDIR/)
+    unblock(blocked)
+    const leave = await visit()
+    await send(second, { endSession: true })
+
+    let recovered = await session('next', '1')
+    if (opening === first) {
+      assert.deepEqual(messages(recovered), [first])
+      recovered = await session('reply', answer(recovered.key))
+    }
+    assert.match(recovered.replyPending, /Reply not sent because the review ended.*next DIR to collect/)
+    assert.equal(json('state.json').rounds.length, 1)
+
+    const final = await session('next', '1')
+    assert.deepEqual(messages(final), [second])
+    assert.equal(final.ended, true)
+    assert.match(final.replyPending, /Review ended.*reopen DIR/)
+    await session('reply', answer(final.key))
+    assert.equal((await session('next', '1')).ended, true)
+    assert.equal(editorStatus(), 'ended')
+    assert.equal(replies(text), 0)
+
+    await session('reopen')
+    assert.equal((await session('next', '1')).replyPending, undefined)
+    assert.equal(replies(text), 1)
+    leave()
+  })
+}
+
+test('an unsent reply still stops the next poll when the editor is unavailable', async t => {
+  const { json, session, opened, stop, block, unblock } = await review(t)
+  block('current.json.new')
+  await assert.rejects(session('revise', proposal(opened.key)), /EISDIR/)
+  unblock('current.json.new')
+  stop()
+  await assert.rejects(session('next', '1'), /server connection failed/)
+  assert.match(json('state.json').receipt, /Consider this proposal/)
+  assert.match((await session('status')).replyPending, /Reply unconfirmed/)
 })
 
 test('an image without text is recovered and an empty message is never saved', async t => {
@@ -193,9 +266,21 @@ test('an image without text is recovered and an empty message is never saved', a
   block('pending.json')
   await assert.rejects(session('next', '2'), /EISDIR/)
   unblock('pending.json')
-  const { pending } = await session('next', '1')
+  const [{ attachments: [{ path: file }] }] = json('feedback-1.json')
+  fs.renameSync(file, file + '.gone')
+  await assert.rejects(session('next', '1'), error => error.message.includes(at('feedback-1.json')))
+  fs.renameSync(file + '.gone', file)
+  const { key, pending } = await session('next', '1')
   assert.deepEqual(pending.map(item => item.attachments.map(image => [image.id, image.name])), [[[id, 'failure.png']]])
   assert.equal(json('feedback-1.json').length, 1)
+
+  await session('reply', answer(key))
+  await send(first, { attachments: [{ id }] })
+  block('pending.json')
+  await assert.rejects(session('next', '2'), /EISDIR/)
+  unblock('pending.json')
+  fs.rmSync(file)
+  assert.deepEqual(messages(await session('next', '1')), [first])
 })
 
 test('conflicting or incomplete feedback is kept for reconciliation', async t => {
@@ -215,6 +300,7 @@ test('conflicting or incomplete feedback is kept for reconciliation', async t =>
     'a blank identifier': { '': batch(first, { uid: ' ' }) },
     'a selector of another type': { '': batch(first, { selector: 1 }) },
     'an unusable image': { '': batch('', { attachments: [{}] }) },
+    'an image without its details': { '': batch(first, { attachments: [{ id: 'a.png', path: root, mime: 'image/png' }] }) },
     'repeated items': { '': JSON.stringify([...JSON.parse(batch(first)), ...JSON.parse(batch(second))]) },
   }
   for (const [name, copies] of Object.entries(cases)) {
