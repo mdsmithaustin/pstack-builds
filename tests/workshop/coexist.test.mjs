@@ -292,24 +292,27 @@ test('An occupied saved port leaves the review and the occupant unchanged', asyn
       [path.join(cache, 'editor/dist/server.mjs'), 'server', '--port', String(port)],
       { env: lavishEnv(dir + '/runtime', port), stdio: 'ignore' })
     const exited = once(server, 'exit')
-    for (;;) {
-      if (await get().catch(() => null)) break
-      assert.equal(server.exitCode, null)
-      await delay(50)
-    }
-    const id = await editorId()
-    server.kill('SIGSTOP')
     try {
-      for (const cmd of ['open', 'reopen', 'close']) await refuse(cmd)
+      const deadline = Date.now() + 15000
+      let id
+      while (!(id = await editorId().catch(() => null))) {
+        const exit = await Promise.race([exited, delay(50)])
+        assert.equal(exit, undefined, `The editor exited during startup. ${exit}`)
+        assert.ok(Date.now() < deadline, 'The editor did not start in 15 seconds')
+      }
+      server.kill('SIGSTOP')
+      try {
+        for (const cmd of ['open', 'reopen', 'close']) await refuse(cmd)
+      } finally {
+        server.kill('SIGCONT')
+      }
+      assert.equal(await editorId(), id)
+      assert.equal(workshop('open').url, first.url)
+      assert.equal(await editorId(), id)
     } finally {
-      server.kill('SIGCONT')
+      server.kill('SIGKILL')
+      await exited
     }
-    assert.equal(await editorId(), id)
-    assert.equal(workshop('open').url, first.url)
-    assert.equal(await editorId(), id)
-
-    server.kill('SIGKILL')
-    await exited
     assert.equal(workshop('close').ended, true)
     assert.equal(workshop('close').ended, true)
   })
