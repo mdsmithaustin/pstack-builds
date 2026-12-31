@@ -24,7 +24,9 @@ BROWSER_TOOLS = {
 TEST_LOCK = "3c6e17ff828b2d78a2d3723f04d6b59b556c00d77f212c6ec251077eb4ba2f65"
 BUILD = r"""
 mkdir recovered
-tar -xf /inputs/source.tar -C recovered
+# Media from before Ubuntu 26.04 has no bsdtar.
+untar=$(command -v bsdtar || command -v tar)
+"$untar" -xf /inputs/source.tar -C recovered
 store=$(sha256sum recovered/source/store.json)
 git clone -q -b selected /inputs/pstack.bundle pstack
 test "$(git -C pstack rev-parse HEAD)" = "$1"
@@ -53,7 +55,7 @@ echo 'changed digest rejected'
 """
 BROWSER = r"""
 mkdir jdk suite
-tar -xf /inputs/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz --strip-components=1 -C jdk
+"$untar" -xf /inputs/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz --strip-components=1 -C jdk
 unzip -q /inputs/chrome-headless-shell-linux64.zip
 export CHROME="$PWD/chrome-headless-shell-linux64/chrome-headless-shell"
 export JAVA="$PWD/jdk/bin/java" TLA2TOOLS=/inputs/tla2tools.jar

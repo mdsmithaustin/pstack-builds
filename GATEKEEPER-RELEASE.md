@@ -65,7 +65,7 @@ docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)"
   -v "$scratch":/scratch "$image" sh -ec '
     echo "2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613  /inputs/go1.25.0.linux-amd64.tar.gz" | sha256sum -c -
     mkdir /tmp/tool
-    tar -xzf /inputs/go1.25.0.linux-amd64.tar.gz -C /tmp/tool
+    bsdtar -xzf /inputs/go1.25.0.linux-amd64.tar.gz -C /tmp/tool
     PATH=/tmp/tool/go/bin:$PATH python3 -I /producer/tools/gatekeeper-release \
       /scratch/gatekeeper-v0.1.0-linux-amd64 --source /inputs/no-mistakes-91d52d7b.tar.gz --proxy /inputs/proxy'
 ```
@@ -216,7 +216,7 @@ docker run --rm --platform linux/amd64 --network none --user "$(id -u):$(id -g)"
   -v "$patch":/inputs/anyharness.patch:ro -v "$scratch":/scratch "$image" sh -ec '
     echo "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  /inputs/go1.27.5.linux-amd64.tar.gz" | sha256sum -c -
     mkdir /tmp/tool
-    tar -xzf /inputs/go1.27.5.linux-amd64.tar.gz -C /tmp/tool
+    bsdtar -xzf /inputs/go1.27.5.linux-amd64.tar.gz -C /tmp/tool
     PATH=/tmp/tool/go/bin:$PATH python3 -I /producer/tools/gatekeeper-release /scratch/release \
       --source /inputs/no-mistakes.tar.gz --proxy /inputs/proxy --patch /inputs/anyharness.patch "$@"' \
   sh --version "$version"

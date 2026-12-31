@@ -11,6 +11,9 @@ Review `tools/workshop/Dockerfile` and record the checkout commit. The definitio
 pins Ubuntu and Node by digest. Ubuntu package versions can change on a later
 build. Keep the exact image with its layers and package list.
 
+The image unpacks archives with `bsdtar`. Ubuntu 26.04's GNU `tar` needs the `openat2` system call,
+which x86-64 emulation on an Apple silicon Mac does not provide.
+
 Choose a new directory outside Git under an existing private directory.
 The destination filesystem must support exclusive directory renames.
 The host must provide Linux `renameat2` or macOS `renamex_np`.

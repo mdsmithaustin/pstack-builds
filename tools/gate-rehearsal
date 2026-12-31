@@ -16,8 +16,10 @@ GO_SHA256 = "2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613"
 MODULE_MANIFEST = "9cf702e0ae5a10db640e3d05c425ccb1b918954b7f7bb0f548780749d7cd7d98"
 BUILD = r"""
 mkdir toolchain proxy pstack-nm-trial
-tar -xzf "/inputs/$2" -C toolchain
-tar -xf /inputs/modules.tar -C proxy
+# Media from before Ubuntu 26.04 has no bsdtar.
+untar=$(command -v bsdtar || command -v tar)
+"$untar" -xzf "/inputs/$2" -C toolchain
+"$untar" -xf /inputs/modules.tar -C proxy
 git clone -q -b selected /inputs/pstack.bundle pstack
 test "$(git -C pstack rev-parse HEAD)" = "$1"
 export PATH="$PWD/toolchain/go/bin:$PATH"
