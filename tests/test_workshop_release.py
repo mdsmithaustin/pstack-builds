@@ -15,11 +15,11 @@ import unittest
 CLI = Path(__file__).resolve().parents[1] / "tools/workshop-release"
 LINUX = {
     "x86_64": dict(name="linux-x64", system="Ubuntu 24.04 x86-64", arch="x64",
-                   runtime="92e323def135d36e77cabe17061fb63a6932de265a0a73be0a11475a79c9ac47",
-                   source="078a2da07bc02f659d235348be00dfb50a24abb8ce2906949ce051366b5f480a"),
+                   runtime="d9a598a3bc9a8cf68db4451449950dce7e141235544f8b983c97fa4454fd9ee0",
+                   source="ca5b23bd9844e17d53701819240da68260b383f340684cb3930f3a63c3cad6f2"),
     "aarch64": dict(name="linux-arm64", system="Ubuntu 24.04 ARM64", arch="arm64",
-                    runtime="749ddef0f5ae9b11940401b11d8c337661da6c0b0661e2bbeb5baa3ec95c2c65",
-                    source="bb6ee48d7ed1eae1f0635cf2ffa4b49365243f45a400d73c98fa19944c458450"),
+                    runtime="e0c75313a5e07bc25b7e3b766bd6c5eea3e313ddcf65d9e25e2e4b0da818121f",
+                    source="74a34e0bd253fb66195170c69ee153510b9efd0db2cc015eeaa4cc08b63430b8"),
 }
 
 
@@ -54,8 +54,8 @@ class WorkshopRelease(unittest.TestCase):
             self.assertEqual(report["builds"], revision)
             self.assertEqual(report["tag"], "workshop-macos-arm64-" + revision[:9])
             for name, digest in {
-                "pstack-workshop-darwin-arm64.tar.gz": "b6b8ad062520bb38eea93ea238a68ca8bea0b1c28c858f101a153a5d71717180",
-                "workshop-source-952b8086.tar.gz": "c744cfc803aa174103081d4c048d04fda92a8add3207517d5fcf78ff3ef9fab9",
+                "pstack-workshop-darwin-arm64.tar.gz": "21f8f75ea717dbef13c73d1b3346ad46b6395e3c58c76428bd68dee712eae1d4",
+                "workshop-source-f1929ced.tar.gz": "a7655edcfa229075e672ffd19571f47054c66646a9037970832e6f8f6cad1114",
             }.items():
                 asset = output / name
                 self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(), digest)
@@ -143,7 +143,7 @@ class WorkshopRelease(unittest.TestCase):
             runtime = f"pstack-workshop-{linux['name']}.tar.gz"
             for name, digest in {
                 runtime: linux["runtime"],
-                f"workshop-source-{linux['name']}-952b8086.tar.gz": linux["source"],
+                f"workshop-source-{linux['name']}-f1929ced.tar.gz": linux["source"],
             }.items():
                 asset = output / name
                 self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(), digest)
@@ -164,7 +164,7 @@ class WorkshopRelease(unittest.TestCase):
                 target = targets[("linux", machine)]
                 self.assertEqual((target["runtime"], target["sha256"], target["source"], target["bundle_sha256"]),
                                  (f"pstack-workshop-{linux['name']}.tar.gz", linux["runtime"],
-                                  f"workshop-source-{linux['name']}-952b8086.tar.gz", linux["source"]))
+                                  f"workshop-source-{linux['name']}-f1929ced.tar.gz", linux["source"]))
                 readme = (CLI.parent / target["readme"]).read_text()
                 self.assertIn(linux["system"], readme)
                 for other in LINUX.values():

@@ -9,8 +9,8 @@ It ignores uncommitted application changes.
 
 ## Rebuild from the source asset
 
-Download `workshop-source-952b8086.tar.gz` from the PStack Builds release
-`workshop-macos-arm64-f031207a2`. Set `source` to the downloaded file path.
+Download `workshop-source-f1929ced.tar.gz` from a published
+`workshop-macos-arm64-` release that carries it. Set `source` to the downloaded file path.
 Choose a new output directory under an existing parent.
 
 ```sh
@@ -51,9 +51,10 @@ cmp "$work/candidate/candidate.json" "$work/again/candidate.json" && cat "$work/
 ```
 
 `--candidate` skips the store and archive pins and writes `candidate.json` with a `candidate-` tag. Never publish
-a candidate. Copy `store_sha256`, the new source bundle name, and both asset digests into
-`tools/workshop-release`, `tests/test_workshop_release.py`, and this guide. Keep `$work/inputs` and the
+a candidate. Copy the new source bundle name and both asset digests into `tools/workshop-release`,
+`tests/test_workshop_release.py`, and this guide. Copy `store_sha256` into `tools/workshop-release`. Keep `$work/inputs` and the
 source bundle. Another collection can produce a different pnpm index and different digests.
+Commit the new pins, so `release.json` names the commit that holds them.
 Then run [Build from local inputs](#build-from-local-inputs), which checks the new pins.
 Follow the [Linux steps](WORKSHOP-LINUX-RELEASE.md#build-a-new-editor-version) for the other targets.
 
@@ -69,10 +70,10 @@ Reject any digest mismatch or missing checksum output.
 shasum -a 256 "$output"/*.tar.gz
 ```
 
-- `pstack-workshop-darwin-arm64.tar.gz` must match `b6b8ad062520bb38eea93ea238a68ca8bea0b1c28c858f101a153a5d71717180`.
+- `pstack-workshop-darwin-arm64.tar.gz` must match `21f8f75ea717dbef13c73d1b3346ad46b6395e3c58c76428bd68dee712eae1d4`.
   Keep the runtime intact with its licenses, notices, and editor build record.
   The included README describes the standalone private pilot sample.
-- `workshop-source-952b8086.tar.gz` must match `c744cfc803aa174103081d4c048d04fda92a8add3207517d5fcf78ff3ef9fab9`.
+- `workshop-source-f1929ced.tar.gz` must match `a7655edcfa229075e672ffd19571f47054c66646a9037970832e6f8f6cad1114`.
   Retain this builder input separately from the runtime. It contains the original
   source archive, its MIT license, and the pinned pnpm index.
 
