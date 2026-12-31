@@ -83,13 +83,18 @@ const answer = z.strictObject({
     )
     .optional(),
 })
+const filled = z.string().trim().min(1)
+const hasContent = ({ prompt, attachments }) =>
+  !!attachments?.length || !!prompt.split('\n\nCanvas focus: ')[0].trim()
 const batch = z
   .array(z.looseObject({
-    uid: z.string().min(1),
+    uid: filled,
     prompt: z.string(),
+    selector: z.string(),
     tag: z.string(),
-    attachments: z.array(z.unknown()).optional(),
-  }))
+    text: z.string(),
+    attachments: z.array(z.looseObject({ id: filled, path: filled, mime: filled })).optional(),
+  }).refine(hasContent))
   .min(1)
   .refine((items) => new Set(items.map((item) => item.uid)).size === items.length)
 function changed(a, b) {
@@ -633,9 +638,11 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     )
   }
   if (cmd === 'status') return status()
-  if (!['open', 'reopen', 'export'].includes(cmd)) {
-    const saved = cmd !== 'next' && cmd !== 'listen' && savedFeedback()
+  if (!['open', 'reopen', 'export', 'next', 'listen'].includes(cmd)) {
+    const saved = savedFeedback()
     if (saved) throw Error(saved.message)
+  }
+  function finishPublication() {
     // publish writes the page last, so an older sequence there means it was interrupted.
     if (!fs.existsSync(file) || !read(file).includes('"sequence":' + state.sequence + ',')) publish()
   }
@@ -756,6 +763,7 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
   }
   if (cmd === 'close') {
     if (state.pending) throw Error('Pending feedback. Reply before closing.')
+    finishPublication()
     editor(['stop', '--port', String(state.port)])
     state.ended = true
     persist()
@@ -779,6 +787,7 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     delete state.receipt
     persist()
   }
+  finishPublication()
   await receipt()
   if (cmd === 'investigated') {
     const t = state.checkRequest
@@ -1199,8 +1208,12 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     if (state.pending) return status()
     const saved = savedFeedback()
     if (saved && !saved.feedback) throw Error(saved.message)
-    let feedback = saved?.feedback
-    if (!feedback) {
+    let feedback = saved?.feedback,
+      ended = false
+    if (feedback) {
+      const review = parse(dir + '/runtime/state.json').sessions[state.url.split('/').at(-1)]
+      ended = review.status === 'ended' && !review.prompts.length
+    } else {
       if (
         cmd === 'listen' &&
         !state.ended &&
@@ -1219,19 +1232,27 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
       const response = await client.fetchJson(origin + '/api/poll?' + query, { retries: 0 })
       if (response.code === 'LISTENER_REPLACED') throw Error('Workshop listener replaced')
       const { session, prompts, artifact_failures } = client.createPollOutput({ file: absolute, response })
-      if (session.session_ended || session.status === 'ended') {
-        state.ended = true
-        persist()
+      ended = session.session_ended || session.status === 'ended'
+      const messages = prompts?.filter(hasContent) ?? []
+      if (!messages.length) {
+        if (ended) {
+          state.ended = true
+          persist()
+        }
+        return { ...status(), event: session.status, artifact_failures }
       }
-      if (!prompts?.length) return { ...status(), event: session.status, artifact_failures }
       const seen = new Set()
-      feedback = prompts.map((item, i) => {
-        let uid = String(item.uid || 'item-' + i)
+      feedback = messages.map((item, i) => {
+        let uid = item.uid.trim() || 'item-' + i
         while (seen.has(uid)) uid += '-'
         seen.add(uid)
         return { ...item, uid }
       })
       save(feedbackFile(), JSON.stringify(feedback, null, 2))
+    }
+    if (ended) {
+      state.ended = true
+      persist()
     }
     const reviews = [],
       outcomes = []

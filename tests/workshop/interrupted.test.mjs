@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync, execFileSync } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,6 +12,7 @@ const build = execFileSync(process.execPath, [launcher, 'prepare'], { encoding: 
 const { run } = await import(build + '/session.mjs')
 const first = 'What happens if delivery fails?'
 const second = 'Which action retries delivery?'
+const pixel = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
 
 async function review(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workshop-interrupted-'))
@@ -31,13 +33,26 @@ async function review(t) {
   return {
     root, dir, at, json, session, opened,
     // The Conversation box posts the same request.
-    async send(prompt) {
+    async send(prompt, { endSession, ...item } = {}) {
       const response = await fetch(`${origin}/api/${id}/prompts`, {
         method: 'POST',
         headers: { origin, 'content-type': 'application/json' },
-        body: JSON.stringify({ prompts: [{ prompt, tag: 'message' }] }),
+        body: JSON.stringify({ prompts: [{ prompt, tag: 'message', ...item }], endSession }),
       })
       assert.equal(response.status, 200)
+    },
+    // An open review tab keeps the editor running after Send & End.
+    async visit() {
+      const tab = new WebSocket(origin.replace('http', 'ws') + '/events/' + id, { headers: { origin } })
+      await once(tab, 'message')
+      return () => tab.close()
+    },
+    async attach() {
+      const response = await fetch(`${origin}/api/${id}/attachments`, {
+        method: 'POST', headers: { origin, 'content-type': 'image/png' }, body: pixel,
+      })
+      assert.equal(response.status, 200)
+      return (await response.json()).attachment
     },
     replies: text => json('runtime/state.json').sessions[id].chat
       .filter(entry => entry.role === 'agent' && entry.text.includes(text)).length,
@@ -127,17 +142,79 @@ test('a message saved as the review ends survives reopening', async t => {
   assert.deepEqual(messages(await session('next', '1')), [first])
 })
 
+for (const [name, ending] of [['a final message', first], ['a final answer', 'Q1: B']]) {
+  test(`${name} sent with Send & End survives a failed state write`, async t => {
+    const { json, session, send, saved, visit, block, unblock } = await review(t)
+    const leave = await visit()
+    await send(ending, { endSession: true })
+    block('state.json.new')
+    await assert.rejects(session('next', '2'), /EISDIR/)
+    unblock('state.json.new')
+    leave()
+    assert.deepEqual(saved(1), [ending])
+    assert.ok(!json('state.json').ended)
+
+    const recovered = await session('next', '1')
+    assert.equal(recovered.ended, true)
+    if (ending === first) {
+      assert.deepEqual(messages(recovered), [first])
+      await session('reply', answer(recovered.key))
+    } else assert.equal(json('current.json').questions[0].answer, 1)
+    const { ended, receipt, rounds } = json('state.json')
+    assert.deepEqual([ended, receipt, rounds.length], [true, undefined, 1])
+    assert.equal((await session('next', '1')).ended, true)
+  })
+}
+
+test('recovery leaves a later final message for the next poll', async t => {
+  const { session, send, block, unblock } = await review(t)
+  await send(first)
+  block('pending.json')
+  await assert.rejects(session('next', '2'), /EISDIR/)
+  unblock('pending.json')
+  await send(second, { endSession: true })
+  const recovered = await session('next', '1')
+  assert.deepEqual(messages(recovered), [first])
+  assert.ok(!recovered.ended)
+  await session('reopen')
+  await session('reply', answer(recovered.key))
+  assert.deepEqual(messages(await session('next', '1')), [second])
+})
+
+test('an image without text is recovered and an empty message is never saved', async t => {
+  const { at, json, session, send, attach, block, unblock } = await review(t)
+  await send('')
+  await send('\n\nCanvas focus: {}')
+  assert.equal((await session('next', '1')).pending, undefined)
+  assert.equal(fs.existsSync(at('feedback-1.json')), false)
+
+  const { id } = await attach()
+  await send('', { uid: ' ', tag: '', attachments: [{ id, name: 'failure.png' }] })
+  block('pending.json')
+  await assert.rejects(session('next', '2'), /EISDIR/)
+  unblock('pending.json')
+  const { pending } = await session('next', '1')
+  assert.deepEqual(pending.map(item => item.attachments.map(image => [image.id, image.name])), [[[id, 'failure.png']]])
+  assert.equal(json('feedback-1.json').length, 1)
+})
+
 test('conflicting or incomplete feedback is kept for reconciliation', async t => {
   const { root, dir, at, session, opened, send, cli } = await review(t)
   await send(first)
   const file = at('feedback-1.json')
-  const batch = text => JSON.stringify([{ uid: 'item-0', prompt: text, tag: 'message' }])
+  const batch = (text, item) => JSON.stringify([
+    { uid: 'item-0', prompt: text, selector: '', tag: 'message', text: 'Freeform message', ...item }])
   const cases = {
     'a leftover temporary copy': { '.new': batch(first) },
     'two copies': { '': batch(first), '.new': batch(second) },
     'truncated JSON': { '': batch(first).slice(0, -9) },
     'an empty batch': { '': '[]' },
     'another shape': { '': JSON.stringify([{ uid: 'item-0', text: first }]) },
+    'no text or image': { '': batch('') },
+    'only the canvas focus': { '': batch('\n\nCanvas focus: {}') },
+    'a blank identifier': { '': batch(first, { uid: ' ' }) },
+    'a selector of another type': { '': batch(first, { selector: 1 }) },
+    'an unusable image': { '': batch('', { attachments: [{}] }) },
     'repeated items': { '': JSON.stringify([...JSON.parse(batch(first)), ...JSON.parse(batch(second))]) },
   }
   for (const [name, copies] of Object.entries(cases)) {
@@ -214,6 +291,42 @@ test('publication finishes before an interrupted reply is sent', async t => {
   await session('reopen')
   await session('next', '1')
   assert.equal(replies('Consider this proposal.'), 1)
+})
+
+test('an altered handoff is still refused after an interrupted publication', async t => {
+  const { root, at, session, opened, block, unblock } = await review(t)
+  block('current.json.new')
+  await assert.rejects(session('writeBrief', { action: 'poteto', key: opened.key }), /EISDIR/)
+  unblock('current.json.new')
+  const page = fs.readFileSync(at('site/index.html'))
+  await session('illustrate', { key: 'an older revision' })
+  assert.deepEqual(fs.readFileSync(at('site/index.html')), page)
+
+  const { key, digest, evidence } = await session('watch', '1')
+  const file = root + '/ack.json'
+  fs.writeFileSync(file, JSON.stringify(
+    { key, digest, evidence, role: 'alignment', by: 'Alignment', readback: 'Retry delivery.' }))
+  for (const name of ['brief.md', 'poteto.md']) {
+    const text = fs.readFileSync(at(name), 'utf8')
+    fs.writeFileSync(at(name), text + 'Altered.')
+    await assert.rejects(session('ack', file), /Stale or altered handoff/, name)
+    assert.equal(fs.readFileSync(at(name), 'utf8'), text + 'Altered.')
+    fs.writeFileSync(at(name), text)
+  }
+  assert.equal((await session('ack', file)).acknowledgments.length, 1)
+})
+
+test('exchange recovers a saved message once', async t => {
+  const { json, session, send, block, unblock } = await review(t)
+  await send(first)
+  block('pending.json')
+  await assert.rejects(session('exchange', '1'), /EISDIR/)
+  unblock('pending.json')
+  const request = await session('exchange', '1')
+  assert.deepEqual(messages(request), [first])
+  await session('reply', answer(request.key))
+  assert.equal((await session('exchange', '1')).pending, undefined)
+  assert.equal(json('state.json').rounds.length, 1)
 })
 
 test('an interrupted brief save or file reply resumes on the next poll', async t => {
