@@ -38,7 +38,7 @@ class RebuildTests(unittest.TestCase):
             runs.append(args)
             stdout = b""
             if "recipe collect " in args[-1]:
-                stdout = b"24.04 147 " + b"a" * 64 + b" " + b"b" * 64
+                stdout = b"26.04 147 " + b"a" * 64 + b" " + b"b" * 64
             if "recipe compare " in args[-1]:
                 stdout = b"c" * 64
             if "recipe source " in args[-1] or "recipe reference " in args[-1]:

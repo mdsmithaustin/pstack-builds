@@ -2,8 +2,8 @@
 
 This probe exercises Lavish 0.1.104 at its npm release commit.
 Use Python 3.14 or later, Node 26.13.1 with npm, and curl.
-The initial targets are Ubuntu 24.04 x86-64 and macOS arm64.
-On Ubuntu 24.04 the Node binary also needs `libatomic1`.
+The initial targets are Ubuntu 26.04 x86-64 and macOS arm64.
+On Ubuntu 26.04 the Node binary also needs `libatomic1`.
 Use a separate input directory per OS and architecture. Each command
 requires a fresh output path under an existing writable parent directory.
 The probe stages files privately and publishes the completed directory atomically

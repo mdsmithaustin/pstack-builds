@@ -22,12 +22,16 @@ LOCATIONS = [
     ("workshop/workshop.mjs", r"minor < (\d+)\)", {MINOR}),
     (".github/workflows/verify.yml", r"JAVA_HOME_(\d+)_X64", {PIN["java"]}),
     (".github/workflows/verify.yml", rf"/v{VERSION}/tla2tools", {PIN["tlc"]}),
-    (".github/workflows/verify.yml", rf"ubuntu-{VERSION}", {PIN["ubuntu-release"]}),
+    (".github/workflows/verify.yml", rf"ubuntu-{VERSION}", {PIN["ubuntu-runner"]}),
     ("tools/workshop/Dockerfile", rf"dist/v{VERSION}/", {PIN["node-release"]}),
     ("tools/workshop/Dockerfile.arm64", rf"dist/v{VERSION}/", {PIN["node-release"]}),
     ("tools/environment", rf'v{VERSION} 147|node="{VERSION}"', {PIN["node-release"]}),
-    ("tools/environment", rf'ubuntu="{VERSION}"', {PIN["ubuntu-release"]}),
-    ("ENVIRONMENT.md", rf"24\.04's Python {VERSION}", {PIN["python-image"]}),
+    ("tools/environment", rf'ubuntu="{VERSION}"|"ubuntu", "{VERSION}"', {PIN["ubuntu-release"]}),
+    ("tools/environment", r"version_info < \((.*?)\)", {MINIMUM["python"].replace(".", ", ")}),
+    ("tools/rebuild", rf'baseline != "{VERSION}"', {PIN["ubuntu-release"]}),
+    *((name, rf"Ubuntu {VERSION}", {PIN["ubuntu-release"]}) for name in (
+        "ENVIRONMENT.md", "REBUILD.md", "WORKSHOP-LINUX-RELEASE.md", "tools/rebuild_workshop.md",
+        "tools/workshop-linux-README.md", "tools/workshop-linux-arm64-README.md")),
     ("tools/installer", rf'== "v{VERSION}"', {PIN["node-release"]}),
     ("tools/rebuild_workshop.py", rf'^NODE_VERSION = "v{VERSION}"', {PIN["node-release"]}),
     ("tools/rebuild_workshop.py", rf'^PNPM_VERSION = "{VERSION}"', {PIN["pnpm"]}),
@@ -63,6 +67,12 @@ class Toolchain(unittest.TestCase):
                 found = {next(filter(None, match.groups())) for match in
                          re.finditer(pattern, (ROOT / name).read_text(), re.MULTILINE)}
                 self.assertEqual(found, expected, "Update LOCATIONS when a declaration moves.")
+
+    def test_release_images_share_one_base(self):
+        first, second = ((ROOT / "tools/workshop" / name).read_text().splitlines() for name in ("Dockerfile", "Dockerfile.arm64"))
+        self.assertRegex(first[0], r"^FROM ubuntu@sha256:[0-9a-f]{64}$")
+        self.assertEqual([line for line in first if "nodejs.org" not in line],
+                         [line for line in second if "nodejs.org" not in line])
 
     def test_app_lock_repeats_the_minimum(self):
         lock = json.loads((ROOT / "workshop/app/package-lock.json").read_text())

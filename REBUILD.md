@@ -2,7 +2,7 @@
 
 Use this trial to compare two builds of unmodified Lavish with the npm release.
 The trial accepts only the PStack PR 700 merge, `247c35127050615dfaac658c32e3dfa2f15037ed`.
-It uses Ubuntu 24.04 on Linux x86-64 and Node 26.13.1.
+It uses Ubuntu 26.04 on Linux x86-64 and Node 26.13.1.
 
 ## Run locally
 

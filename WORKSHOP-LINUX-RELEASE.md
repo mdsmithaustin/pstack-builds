@@ -128,7 +128,7 @@ published `workshop-linux-arm64-` release as the source asset. The tag in `relea
 `workshop-linux-arm64-`. The pnpm index differs by platform, so the x64 source asset cannot build ARM64.
 
 - `pstack-workshop-linux-arm64.tar.gz` must match `e0c75313a5e07bc25b7e3b766bd6c5eea3e313ddcf65d9e25e2e4b0da818121f`.
-  Its README names Ubuntu 24.04 ARM64, and its build record names `linux` and `arm64`.
+  Its README names Ubuntu 26.04 ARM64, and its build record names `linux` and `arm64`.
 - `workshop-source-linux-arm64-f1929ced.tar.gz` must match `74a34e0bd253fb66195170c69ee153510b9efd0db2cc015eeaa4cc08b63430b8`.
   It holds the same source archive as the x64 asset and the ARM64 pnpm index.
 
