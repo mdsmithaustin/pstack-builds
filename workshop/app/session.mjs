@@ -23,13 +23,15 @@ import {
   mismatches,
 } from './brief.mjs'
 import fs from 'node:fs'
+import { get } from 'node:http'
 import { Readable } from 'node:stream'
+import { json as readJson } from 'node:stream/consumers'
 import path from 'node:path'
 import { bindings, pull, previewFrame } from './figma.mjs'
 import { walkthrough } from './walkthrough.mjs'
 import { importScreens, frame, attach, comparisonImages, copySnapshots, publishSnapshots } from './snapshots.mjs'
 import { createServer } from 'node:net'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { decode } from '@toon-format/toon'
 import { z } from 'zod/v4'
@@ -94,12 +96,43 @@ function changed(a, b) {
     if (json(e) !== json(a.experiments.find((v) => v.id === e.id))) ids.push(e.id.toLowerCase())
   return ids
 }
-async function port() {
+async function port(requested = 0) {
   const socket = createServer()
-  await new Promise((ok, fail) => socket.once('error', fail).listen(0, '127.0.0.1', ok))
+  await new Promise((ok, fail) => socket.once('error', fail).listen(requested, '127.0.0.1', ok))
   const result = socket.address().port
   await new Promise((ok) => socket.close(ok))
   return result
+}
+
+// The editor derives its state_id the same way.
+function editorStateId(dir) {
+  const runtime = dir + '/runtime'
+  const folder = fs.existsSync(runtime) ? fs.realpathSync(runtime) : path.join(fs.realpathSync(dir), 'runtime')
+  return createHash('sha256').update(path.join(folder, 'state.json')).digest('hex').slice(0, 16)
+}
+
+// Accept a free port or this review's own editor. Refuse anything else without changing the review.
+export async function checkPort(dir, cmd) {
+  const { port: saved } = parse(dir + '/state.json')
+  if (!Number.isInteger(saved)) throw Error('Invalid Workshop port')
+  let health
+  try {
+    const signal = AbortSignal.timeout(5000)
+    const response = await new Promise((ok, fail) =>
+      get({ host: '127.0.0.1', port: saved, path: '/health', agent: false, signal }, ok).on('error', fail))
+    health = await readJson(response)
+  } catch (error) {
+    // Some hosts allow a loopback bind beside a wildcard listener, so the request comes first.
+    if (error.code === 'ECONNREFUSED' && (await port(saved).catch(() => null))) return
+  }
+  const installed = health?.app === 'lavish-axi'
+  if (installed && health.state_id === editorStateId(dir)) return
+  throw Error(
+    `Port ${saved} is in use by ` +
+      (installed
+        ? `another installation. Retry ${cmd} when the port is free.`
+        : `another program or an unresponsive editor. Retry ${cmd} when the port is free or the editor responds.`),
+  )
 }
 
 function answerBasis(m) {
@@ -252,9 +285,13 @@ export async function run(cmd, dir, arg, links, plan) {
   // A listener can be inside a five-second editor poll when a finding arrives.
   const deadline =
     Date.now() +
-    (['writeBrief', 'illustrate', 'resolve', 'ack', 'reply', 'continuation', 'investigated'].includes(cmd)
+    (['writeBrief', 'illustrate', 'resolve', 'ack', 'reply', 'continuation', 'investigated', 'owner'].includes(cmd)
       ? 8000
       : 0)
+  async function verifyPort() {
+    const action = cmd === 'owner' ? arg : cmd
+    if (['open', 'reopen', 'close'].includes(action) && fs.existsSync(stateFile)) await checkPort(dir, action)
+  }
   const marker = process.pid + '.' + randomUUID()
   const candidate = lock + '.' + marker
   fs.mkdirSync(candidate, { mode: 0o700 })
@@ -269,13 +306,19 @@ export async function run(cmd, dir, arg, links, plan) {
         if (recoverLock(lock, error.code === 'ENOTDIR')) continue
       }
       if (cmd === 'listen' || cmd === 'watch-figma') return { event: 'busy' }
-      if (Date.now() >= deadline) throw Error('Another workshop command is active')
+      if (Date.now() >= deadline) {
+        // A poll of an unresponsive editor can hold the lock. Name the port in that case.
+        await verifyPort()
+        throw Error('Another workshop command is active')
+      }
       await delay(25)
     }
   } finally {
     fs.rmSync(candidate, { recursive: true, force: true })
   }
   try {
+    await verifyPort()
+    if (cmd === 'owner') return
     if (cmd !== 'exchange') return await session(cmd, dir, arg, stateFile, links, plan)
     const request = await session('next', dir, arg, stateFile)
     if (!request.pending) return request
