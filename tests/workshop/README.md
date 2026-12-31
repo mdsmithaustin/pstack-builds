@@ -1,6 +1,6 @@
 # PStack Workshop
 
-Use Node 22 or later and npm. Start in the PStack Builds repository root.
+Use Node 24.11.0 or later and npm. Start in the PStack Builds repository root.
 
 ## Update the application
 

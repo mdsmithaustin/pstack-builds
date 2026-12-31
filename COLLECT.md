@@ -1,6 +1,6 @@
 # Stage both source histories
 
-Use a trusted PStack Builds checkout with Python 3.10 or later, Git, and public access to GitHub. Choose a new output path under a private directory. The collector uses `tools/restore` to prevent replacement of existing directories. Use a filesystem that supports exclusive directory renames with Linux `renameat2` or macOS `renamex_np`. Keep earlier release bundles for rollback.
+Use a trusted PStack Builds checkout with Python 3.14 or later, Git, and public access to GitHub. Choose a new output path under a private directory. The collector uses `tools/restore` to prevent replacement of existing directories. Use a filesystem that supports exclusive directory renames with Linux `renameat2` or macOS `renamex_np`. Keep earlier release bundles for rollback.
 
 1. Get the full lowercase merge SHA for a PStack PR and the full PStack Builds SHA on protected `main`. Both commits must be on the first-parent history of their official repositories.
 2. Run the collector with those SHAs. This example uses PStack PR 698 and PStack Builds PR 1.

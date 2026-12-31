@@ -5,7 +5,7 @@ This local trial leaves production signing and restore approval with the maintai
 
 ## Collect online
 
-From the Builds root, use Python 3.10 or later with HTTPS access to registry.npmjs.org.
+From the Builds root, use Python 3.14 or later with HTTPS access to registry.npmjs.org.
 Use a filesystem that supports exclusive directory renames with Linux `renameat2` or macOS `renamex_np`.
 Choose a new directory outside Git in private storage. The example uses a temporary parent.
 
@@ -21,7 +21,7 @@ Use the lock file for archive origins and licenses. Retain the Builds checkout, 
 
 ## Exercise offline
 
-1. Use an isolated Linux x86-64 runner with Python 3.11 or later, Git, Node 26.13.1 and its bundled npm and npx on a trusted absolute PATH.
+1. Use an isolated Linux x86-64 runner with Python 3.14 or later, Git, Node 26.13.1 and its bundled npm and npx on a trusted absolute PATH.
    Start with an empty home and an executable temporary filesystem.
 2. Verify the restored files and checkout against trusted records before executing any code.
    Set `inputs` to the absolute path of the restored installer directory and `pstack` to the verified PStack checkout root.

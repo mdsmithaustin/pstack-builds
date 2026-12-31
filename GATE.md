@@ -1,13 +1,13 @@
 # Rehearse the Gatekeeper build offline
 
-Use a trusted PStack Builds checkout with Python 3.10 or later, OpenSSL, and local Docker.
+Use a trusted PStack Builds checkout with Python 3.14 or later, OpenSSL, and local Docker.
 Use the same Docker image store type as the collector and enable Linux AMD64 containers.
 Keep the trial private. Production signing and restore approval stay with the maintainer.
 
 ## Prepare the archives online
 
 Use the [PStack PR 701 recipe](https://github.com/mdsmithaustin/pstack/blob/884b44ae4e5d640855115e695a2c9018df8f17b4/tools/integrations/gate.md).
-Run these commands from that PStack revision with Python 3.12 or later, Go 1.25.0, Git, curl, and tar.
+Run these commands from that PStack revision with Python 3.14 or later, Go 1.25.0, Git, curl, and tar.
 Stop on any nonzero exit or missing archive.
 
 ```sh
