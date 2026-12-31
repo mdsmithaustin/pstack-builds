@@ -206,14 +206,19 @@ for (const when of ['staged', 'committed']) {
 }
 
 test('a final message is saved when the ended state cannot be written', async t => {
-  const { session, send, saved, visit, block, unblock } = await review(t)
+  const { json, session, send, saved, visit, block, unblock, replies } = await review(t)
   const leave = await visit()
   await send(first, { endSession: true })
   block('review-ended')
   await assert.rejects(session('next', '2'), /EISDIR/)
   unblock('review-ended')
   assert.deepEqual(saved(1), [first])
-  assert.deepEqual(messages(await session('next', '1')), [first])
+  const recovered = await session('next', '1')
+  assert.deepEqual(messages(recovered), [first])
+  assert.equal(recovered.ended, true)
+  await session('reply', answer(recovered.key))
+  assert.equal(json('state.json').receipt, undefined)
+  assert.equal(replies('Delivery can be retried.'), 0)
   leave()
 })
 
@@ -321,6 +326,36 @@ test('an unsent reply still stops the next poll when the editor is unavailable',
   await assert.rejects(session('next', '1'), /server connection failed/)
   assert.match(json('state.json').receipt, /Consider this proposal/)
   assert.match((await session('status')).replyPending, /Reply unconfirmed/)
+})
+
+test('an older refused reply does not end a saved message after reopening', async t => {
+  const { session, send, saved, visit, block, unblock, replies } = await review(t)
+  const third = 'Who approves the retry?'
+  await send(first)
+  const { key } = await session('next', '2')
+  const leave = await visit()
+  await send(second, { endSession: true })
+  assert.match((await session('reply', answer(key))).replyPending, /Reply not sent because the review ended/)
+  block('state.json.new')
+  await assert.rejects(session('next', '1'), /EISDIR/)
+  unblock('state.json.new')
+
+  await session('reopen')
+  await send(third, { endSession: true })
+  const recovered = await session('next', '1')
+  assert.deepEqual(messages(recovered), [second])
+  assert.ok(!recovered.ended)
+  await session('reply', answer(recovered.key))
+  const final = await session('next', '1')
+  assert.deepEqual(messages(final), [third])
+  assert.equal(final.ended, true)
+  assert.deepEqual([saved(1), saved(2), saved(3)], [[first], [second], [third]])
+  assert.equal(replies('Delivery can be retried.'), 0)
+
+  await session('reopen')
+  await session('next', '1')
+  assert.equal(replies('Delivery can be retried.'), 1)
+  leave()
 })
 
 test('an image without text is recovered and an empty message is never saved', async t => {

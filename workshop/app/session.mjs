@@ -814,7 +814,7 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     persist()
   }
   finishPublication()
-  await receipt()
+  if (!savedFeedback()) await receipt()
   if (cmd === 'investigated') {
     const t = state.checkRequest
     if (
@@ -1236,7 +1236,13 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
     if (saved && !saved.feedback) throw Error(saved.message)
     let feedback = saved?.feedback,
       ended = fs.existsSync(endedFile)
-    if (!feedback) {
+    function recordEnd() {
+      if (!ended) return
+      state.ended = true
+      persist()
+    }
+    if (feedback) recordEnd()
+    else {
       if (
         cmd === 'listen' &&
         !state.ended &&
@@ -1259,10 +1265,7 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
       ended = session.session_ended || session.status === 'ended'
       const messages = prompts?.filter((item) => hasText(item) || item.attachments?.length) ?? []
       if (!messages.length) {
-        if (ended) {
-          state.ended = true
-          persist()
-        }
+        recordEnd()
         return { ...status(), event: session.status, artifact_failures }
       }
       const seen = new Set()
@@ -1277,11 +1280,8 @@ async function session(cmd, dir, arg, stateFile, links, plan) {
         else fs.rmSync(endedFile, { force: true })
       } finally {
         save(feedbackFile(), JSON.stringify(feedback, null, 2))
+        recordEnd()
       }
-    }
-    if (ended) {
-      state.ended = true
-      persist()
     }
     const reviews = [],
       outcomes = []
