@@ -25,7 +25,6 @@ import {
 import fs from 'node:fs'
 import { get } from 'node:http'
 import { Readable } from 'node:stream'
-import { json as readJson } from 'node:stream/consumers'
 import path from 'node:path'
 import { bindings, pull, previewFrame } from './figma.mjs'
 import { walkthrough } from './walkthrough.mjs'
@@ -111,8 +110,8 @@ function editorStateId(dir) {
   return createHash('sha256').update(path.join(folder, 'state.json')).digest('hex').slice(0, 16)
 }
 
-// Accept a free port or this review's own editor. Refuse anything else without changing the review.
-export async function checkPort(dir, cmd) {
+// Return whether this review's own editor holds the port. Refuse any other occupant without changing the review.
+async function checkPort(dir, cmd) {
   const { port: saved } = parse(dir + '/state.json')
   if (!Number.isInteger(saved)) throw Error('Invalid Workshop port')
   let health
@@ -120,13 +119,18 @@ export async function checkPort(dir, cmd) {
     const signal = AbortSignal.timeout(5000)
     const response = await new Promise((ok, fail) =>
       get({ host: '127.0.0.1', port: saved, path: '/health', agent: false, signal }, ok).on('error', fail))
-    health = await readJson(response)
+    let body = ''
+    for await (const chunk of response.setEncoding('utf8')) {
+      body += chunk
+      if (body.length > 256 * 1024) throw Error('Oversized health response')
+    }
+    health = JSON.parse(body)
   } catch (error) {
     // Some hosts allow a loopback bind beside a wildcard listener, so the request comes first.
-    if (error.code === 'ECONNREFUSED' && (await port(saved).catch(() => null))) return
+    if (error.code === 'ECONNREFUSED' && (await port(saved).catch(() => null))) return false
   }
   const installed = health?.app === 'lavish-axi'
-  if (installed && health.state_id === editorStateId(dir)) return
+  if (installed && health.state_id === editorStateId(dir)) return true
   throw Error(
     `Port ${saved} is in use by ` +
       (installed
@@ -221,7 +225,7 @@ function recoverLock(lock, legacy) {
   }
 }
 
-export async function run(cmd, dir, arg, links, plan) {
+export async function run(cmd, dir, arg, links, plan, live) {
   const stateFile = dir + '/state.json'
   if (!fs.existsSync(stateFile)) {
     if (cmd !== 'open' || !arg) throw Error('Open a new workshop with a design file first')
@@ -285,12 +289,12 @@ export async function run(cmd, dir, arg, links, plan) {
   // A listener can be inside a five-second editor poll when a finding arrives.
   const deadline =
     Date.now() +
-    (['writeBrief', 'illustrate', 'resolve', 'ack', 'reply', 'continuation', 'investigated', 'owner'].includes(cmd)
+    (live || ['writeBrief', 'illustrate', 'resolve', 'ack', 'reply', 'continuation', 'investigated', 'owner'].includes(cmd)
       ? 8000
       : 0)
   async function verifyPort() {
     const action = cmd === 'owner' ? arg : cmd
-    if (['open', 'reopen', 'close'].includes(action) && fs.existsSync(stateFile)) await checkPort(dir, action)
+    if (['open', 'reopen', 'close'].includes(action) && fs.existsSync(stateFile)) return checkPort(dir, action)
   }
   const marker = process.pid + '.' + randomUUID()
   const candidate = lock + '.' + marker
@@ -317,8 +321,9 @@ export async function run(cmd, dir, arg, links, plan) {
     fs.rmSync(candidate, { recursive: true, force: true })
   }
   try {
-    await verifyPort()
+    const serving = await verifyPort()
     if (cmd === 'owner') return
+    if (live && serving && !parse(stateFile).ended) return await session('status', dir, arg, stateFile)
     if (cmd !== 'exchange') return await session(cmd, dir, arg, stateFile, links, plan)
     const request = await session('next', dir, arg, stateFile)
     if (!request.pending) return request
