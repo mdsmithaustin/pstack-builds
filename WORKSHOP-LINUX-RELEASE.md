@@ -88,22 +88,22 @@ Obtain maintainer approval before publication. Distribute only the runtime to Wo
 
 ## Build for Ubuntu ARM64
 
-Use an ARM64 host whose Docker runs linux/arm64 natively. Build the image from
-`tools/workshop/Dockerfile.arm64`, which differs only in the Node tarball. The ARM64 digests
-come from image `sha256:2c34a378f5105e7cd2211024c2c83efbe1d58f7f2750e2a2f9c6b041f8ff20fd`.
+Use an ARM64 host whose Docker runs linux/arm64 natively. Build the image once with
+`docker build --platform linux/arm64 --provenance=false --load -q - < tools/workshop/Dockerfile.arm64`.
+That definition differs from `tools/workshop/Dockerfile` only in the Node tarball. The ARM64 digests
+come from the retained image `sha256:2c34a378f5105e7cd2211024c2c83efbe1d58f7f2750e2a2f9c6b041f8ff20fd`.
 `tools/environment` retains only the AMD64 image, so keep this one with `docker save`.
 Check the digests below after any image change.
 
 ```bash
-image=$(docker build --platform linux/arm64 --provenance=false --load -q - < tools/workshop/Dockerfile.arm64)
+image=sha256:2c34a378f5105e7cd2211024c2c83efbe1d58f7f2750e2a2f9c6b041f8ff20fd
 docker_options=(--rm --platform linux/arm64 --pull=never --user "$(id -u):$(id -g)"
   -v "$PWD:/builds:ro")
 ```
 
-Follow the steps above with these names. The source asset is
-`workshop-source-linux-arm64-952b8086.tar.gz` from the published `workshop-linux-arm64-` release.
-The tag starts with `workshop-linux-arm64-`. The pnpm index differs by platform, so the x64
-source asset cannot build ARM64.
+Follow the steps above with these values. Use `workshop-source-linux-arm64-952b8086.tar.gz` from the
+published `workshop-linux-arm64-` release as the source asset. The tag in `release.json` starts with
+`workshop-linux-arm64-`. The pnpm index differs by platform, so the x64 source asset cannot build ARM64.
 
 - `pstack-workshop-linux-arm64.tar.gz` must match `749ddef0f5ae9b11940401b11d8c337661da6c0b0661e2bbeb5baa3ec95c2c65`.
   Its README names Ubuntu 24.04 ARM64, and its build record names `linux` and `arm64`.
