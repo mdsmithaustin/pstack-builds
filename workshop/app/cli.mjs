@@ -37,6 +37,6 @@ export async function dispatch(cmd, folder, args, methodPath) {
     process.exit(0)
   }
   if (target?.watchFigma && !result.figma) throw Error('Link a Figma frame before watching')
-  result.listener = listener(dir) || (opening && target ? await launch(dir, target, result.investigator, methodPath) : null)
+  result.listener = live || (opening && target ? await launch(dir, target, result.investigator, methodPath) : null)
   console.log(JSON.stringify(result))
 }
