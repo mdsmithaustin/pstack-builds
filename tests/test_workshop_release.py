@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import runpy
 import subprocess
 import sys
@@ -12,7 +13,14 @@ import types
 import unittest
 
 CLI = Path(__file__).resolve().parents[1] / "tools/workshop-release"
-LINUX_RUNTIME = "92e323def135d36e77cabe17061fb63a6932de265a0a73be0a11475a79c9ac47"
+LINUX = {
+    "x86_64": dict(name="linux-x64", system="Ubuntu 24.04 x86-64", arch="x64",
+                   runtime="92e323def135d36e77cabe17061fb63a6932de265a0a73be0a11475a79c9ac47",
+                   source="078a2da07bc02f659d235348be00dfb50a24abb8ce2906949ce051366b5f480a"),
+    "aarch64": dict(name="linux-arm64", system="Ubuntu 24.04 ARM64", arch="arm64",
+                    runtime="749ddef0f5ae9b11940401b11d8c337661da6c0b0661e2bbeb5baa3ec95c2c65",
+                    source="bb6ee48d7ed1eae1f0635cf2ffa4b49365243f45a400d73c98fa19944c458450"),
+}
 
 
 class WorkshopRelease(unittest.TestCase):
@@ -101,7 +109,7 @@ class WorkshopRelease(unittest.TestCase):
             self.assertIn("--fetch requires --source", result.stderr)
             self.assertFalse((Path(directory) / "out").exists())
 
-    @unittest.skipUnless(os.getenv("PSTACK_LINUX_RELEASE_INPUTS"), "requires Ubuntu x86-64 without network and staged inputs")
+    @unittest.skipUnless(os.getenv("PSTACK_LINUX_RELEASE_INPUTS"), "requires Ubuntu x86-64 or ARM64 without network and staged inputs")
     def test_linux_release_from_staging(self):
         """LW-1 "Agreed. Proceed on autopilot with Linux Workshop through pstack-builds." """
         with tempfile.TemporaryDirectory() as directory:
@@ -111,22 +119,38 @@ class WorkshopRelease(unittest.TestCase):
             report = json.loads((output / "release.json").read_bytes())
             revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=CLI.parents[1], text=True).strip()
             self.assertEqual(report["builds"], revision)
-            self.assertEqual(report["tag"], "workshop-linux-x64-" + revision[:9])
+            linux = LINUX[platform.machine()]
+            self.assertEqual(report["tag"], f"workshop-{linux['name']}-" + revision[:9])
+            runtime = f"pstack-workshop-{linux['name']}.tar.gz"
             for name, digest in {
-                "pstack-workshop-linux-x64.tar.gz": LINUX_RUNTIME,
-                "workshop-source-linux-x64-952b8086.tar.gz": "078a2da07bc02f659d235348be00dfb50a24abb8ce2906949ce051366b5f480a",
+                runtime: linux["runtime"],
+                f"workshop-source-{linux['name']}-952b8086.tar.gz": linux["source"],
             }.items():
                 asset = output / name
                 self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(), digest)
                 self.assertEqual(report["assets"][name], {"sha256": digest, "bytes": asset.stat().st_size})
-            with tarfile.open(output / "pstack-workshop-linux-x64.tar.gz") as archive:
+            with tarfile.open(output / runtime) as archive:
                 readme = archive.extractfile("pstack-workshop/README.md").read().decode()
                 build = json.load(archive.extractfile("pstack-workshop/editor-build.json"))
-            self.assertIn("Ubuntu 24.04 x86-64", readme)
+            self.assertIn(linux["system"], readme)
             self.assertNotIn("Mac", readme)
-            self.assertEqual((build["toolchain"]["os"], build["toolchain"]["arch"]), ("linux", "x64"))
+            self.assertEqual((build["toolchain"]["os"], build["toolchain"]["arch"]), ("linux", linux["arch"]))
             self.assertEqual(build["os_baseline"], "Ubuntu 24.04.5 LTS")
             self.assertNotIn("host", build)
+
+    def test_each_linux_target_ships_its_own_pins_and_readme(self):
+        targets = runpy.run_path(str(CLI))["TARGETS"]
+        for machine, linux in LINUX.items():
+            with self.subTest(machine):
+                target = targets[("linux", machine)]
+                self.assertEqual((target["runtime"], target["sha256"], target["source"], target["bundle_sha256"]),
+                                 (f"pstack-workshop-{linux['name']}.tar.gz", linux["runtime"],
+                                  f"workshop-source-{linux['name']}-952b8086.tar.gz", linux["source"]))
+                readme = (CLI.parent / target["readme"]).read_text()
+                self.assertIn(linux["system"], readme)
+                for other in LINUX.values():
+                    if other is not linux:
+                        self.assertNotIn(other["system"], readme)
 
     def test_fetch_requires_a_source_bundle_on_any_platform(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -136,7 +160,7 @@ class WorkshopRelease(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("--fetch requires --source", result.stderr)
 
-    @unittest.skipUnless(os.getenv("PSTACK_LINUX_RELEASE_INPUTS"), "requires Ubuntu x86-64 without network and staged inputs")
+    @unittest.skipUnless(os.getenv("PSTACK_LINUX_RELEASE_INPUTS"), "requires Ubuntu x86-64 or ARM64 without network and staged inputs")
     def test_linux_release_ignores_the_caller_git_environment(self):
         """LW-1 "Agreed. Proceed on autopilot with Linux Workshop through pstack-builds." """
         with tempfile.TemporaryDirectory() as directory:
@@ -146,5 +170,6 @@ class WorkshopRelease(unittest.TestCase):
             subprocess.run([sys.executable, "-I", CLI, CLI.parents[1], output,
                             "--inputs", os.environ["PSTACK_LINUX_RELEASE_INPUTS"]],
                            check=True, env={**os.environ, "GIT_INDEX_FILE": str(index)})
-            self.assertEqual(hashlib.sha256((output / "pstack-workshop-linux-x64.tar.gz").read_bytes()).hexdigest(),
-                             LINUX_RUNTIME)
+            linux = LINUX[platform.machine()]
+            self.assertEqual(hashlib.sha256((output / f"pstack-workshop-{linux['name']}.tar.gz").read_bytes()).hexdigest(),
+                             linux["runtime"])

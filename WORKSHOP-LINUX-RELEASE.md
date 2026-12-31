@@ -1,4 +1,4 @@
-# Build the Workshop release for Ubuntu x86-64
+# Build the Workshop release for Ubuntu x86-64 or ARM64
 
 Use a trusted PStack Builds checkout, bash, and Docker. Keep production credentials off the builder.
 Run the commands from the root of a full PStack Builds clone at the reviewed commit.
@@ -85,3 +85,46 @@ Stage both archives and `release.json` in a draft release on `mdsmithaustin/psta
 under the tag in `release.json`. Check the downloaded assets against the same digests.
 Test open, edit, save, and reopen with the runtime on a clean Ubuntu host.
 Obtain maintainer approval before publication. Distribute only the runtime to Workshop users.
+
+## Build for Ubuntu ARM64
+
+Use an ARM64 host whose Docker runs linux/arm64 natively. Build the image once with
+`docker build --platform linux/arm64 --provenance=false --load -q - < tools/workshop/Dockerfile.arm64`.
+That definition differs from `tools/workshop/Dockerfile` only in the Node tarball. The ARM64 digests
+come from the retained image `sha256:2c34a378f5105e7cd2211024c2c83efbe1d58f7f2750e2a2f9c6b041f8ff20fd`.
+Check the digests below after any image change.
+
+```bash
+image=sha256:2c34a378f5105e7cd2211024c2c83efbe1d58f7f2750e2a2f9c6b041f8ff20fd
+docker_options=(--rm --platform linux/arm64 --pull=never --user "$(id -u):$(id -g)"
+  -v "$PWD:/builds:ro")
+```
+
+`tools/environment` retains only the AMD64 image. Save this one with
+`docker save -o linux-arm64-image.tar "$image"` and keep the archive's SHA-256 with it.
+Use the same Docker image store type for saving and loading so image IDs match.
+To restore, check that SHA-256 and run `docker load -i linux-arm64-image.tar`.
+Stop unless `docker image inspect --format '{{.Id}}' "$image"` prints the ID above.
+
+Follow the steps above with these values. Use `workshop-source-linux-arm64-952b8086.tar.gz` from the
+published `workshop-linux-arm64-` release as the source asset. The tag in `release.json` starts with
+`workshop-linux-arm64-`. The pnpm index differs by platform, so the x64 source asset cannot build ARM64.
+
+- `pstack-workshop-linux-arm64.tar.gz` must match `749ddef0f5ae9b11940401b11d8c337661da6c0b0661e2bbeb5baa3ec95c2c65`.
+  Its README names Ubuntu 24.04 ARM64, and its build record names `linux` and `arm64`.
+- `workshop-source-linux-arm64-952b8086.tar.gz` must match `bb6ee48d7ed1eae1f0635cf2ffa4b49365243f45a400d73c98fa19944c458450`.
+  It holds the same source archive as the x64 asset and the ARM64 pnpm index.
+
+For the first ARM64 release, collect the staging on the ARM64 image with networking enabled.
+
+```bash
+staging_dir=$(mktemp -d)
+docker run "${docker_options[@]}" -v "$staging_dir:/out" "$image" \
+  python3 -I /builds/tools/rebuild_workshop.py collect /out/staging
+```
+
+Stop unless it prints source store inventory SHA-256
+`29d08ae4c6ffda98ab9c5743671e6fc99acfafa9643205de49fab47d629b8d61`. Build the inputs directory as
+[Build from local inputs](#build-from-local-inputs) describes. Copy `source/` whole. Copy to
+`reference/` only the tarballs that `workshop/app/package-lock.json` locks, without the published editor.
+Test open, edit, save, and reopen with the runtime on a clean Ubuntu ARM64 host.
