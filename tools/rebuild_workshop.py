@@ -402,6 +402,7 @@ def check_workshop(source, archive, env, prefix):
             "Workshop chrome refreshes after a reconnect and on a reply",
             "Workshop chrome holds a snapshot read until the canvas is ready",
             "Workshop chrome ignores a snapshot from another workspace",
+            "Workshop chrome ignores a snapshot without a workspace",
         },
     )
 
