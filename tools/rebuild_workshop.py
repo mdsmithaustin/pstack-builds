@@ -26,7 +26,7 @@ REGISTRY = "https://registry.npmjs.org"
 REVISION = "f1929ced9c2112055661ae12619644a6ea25d332"
 SOURCE_SHA256 = "2c91ae53e59659bf35b7fc15354746cc0a94b0a6c5f842fad5eebdac4ad89cd9"
 PATCH = Path(__file__).with_name("workshop.patch")
-PATCH_SHA256 = "4dcb19990116863e5aed2c56311fe1d22be289dac1f253aaebd2ba194602b5fd"
+PATCH_SHA256 = "9f31202897c9a28c0fa8e28b3dae464ef9da12324736ef7d931ce40e749a0e04"
 LAVISH_VERSION = "0.1.104"
 PNPM_VERSION = "11.1.1"
 LAVISH = f"lavish-axi-{LAVISH_VERSION}.tgz"
@@ -401,6 +401,7 @@ def check_workshop(source, archive, env, prefix):
             "Workshop chrome retries diagrams without changing the refused write receipt",
             "Workshop chrome refreshes after a reconnect and on a reply",
             "Workshop chrome holds a snapshot read until the canvas is ready",
+            "Workshop chrome holds a snapshot read while the canvas reloads",
             "Workshop chrome ignores a snapshot from another workspace",
             "Workshop chrome ignores a snapshot without a workspace",
         },

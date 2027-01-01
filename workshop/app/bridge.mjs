@@ -171,6 +171,10 @@ function renderPresence(state) {`,
         message,
         `  if(msg.type==="workshop-tab" && event.ports[0] && !ended) {
         workshopWorkspace=msg.workspace;
+        canvasReady=false;
+        const previousReady=workshopReady;
+        workshopReady=Promise.withResolvers();
+        previousReady.resolve(workshopReady.promise);
         const port=event.ports[0], slot="workshop:unsaved:"+key;
         port.onmessage=({data:{id,value}})=>{
           if(ended || artifactLoadToken!==messageToken)return port.close();
@@ -220,11 +224,19 @@ function renderPresence(state) {`,
       src = src.replace(/\bLavish\b/g, 'PStack Workshop')
       replace(
         'let agentPresence = "waiting";',
-        'let agentPresence = "waiting", workshopSeq = 0, workshopWorkspace, workshopReady = Promise.withResolvers(), focusBrief = "", answerDraft;',
+        'let agentPresence = "waiting", workshopSeq = 0, workshopWorkspace, workshopSnapshot, workshopReady = Promise.withResolvers(), canvasReady = false, focusBrief = "", answerDraft;',
       )
       replace(
         '  if (msg.type === "lavish:queuePrompt") {',
-        '  if(msg.type==="alignment-focus") { focusBrief=String(msg.focus||""); answerDraft=msg.draft; workshopReady.resolve(); }\n  if (msg.type === "lavish:queuePrompt") {',
+        `  if(msg.type==="alignment-focus") {
+    focusBrief=String(msg.focus||""); answerDraft=msg.draft;
+    if(!canvasReady) {
+      canvasReady=true;
+      if(workshopSnapshot)postToFrame({type:"workshop-update",snapshot:workshopSnapshot});
+      workshopReady.resolve();
+    }
+  }
+  if (msg.type === "lavish:queuePrompt") {`,
       )
       replace(
         '  const clean = { ...prompt };\n  delete clean[internalQueueKeyField];',
@@ -288,6 +300,7 @@ function renderPresence(state) {`,
   if(!snapshot.workspace||snapshot.workspace!==workshopWorkspace)throw Error('Snapshot belongs to another workshop');
   if(snapshot.sequence<=workshopSeq)return;
   workshopSeq=snapshot.sequence;
+  workshopSnapshot=snapshot;
   postToFrame({type:'workshop-update',snapshot});
   if(snapshot.streaming)return;
   const sources=await fetchMermaidSources();

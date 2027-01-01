@@ -449,6 +449,33 @@ test("Workshop chrome holds a snapshot read until the canvas is ready", async (t
   assert.deepEqual(messages(), [1, ["save-1", ""]]);
 });
 
+test("Workshop chrome holds a snapshot read while the canvas reloads", async (t) => {
+  let sequence = 1;
+  const chrome = await createReadyChrome(t, {
+    fetchImpl: async (url) => url.endsWith("/snapshot.json")
+      ? { ok: true, json: async () => ({ workspace: "own", sequence }) }
+      : whiteboardFetch(url),
+  });
+  const reload = chrome.eventSource().listeners.get("reload");
+  const updates = () => chrome.postedToFrame.filter((m) => m.type === "workshop-update").map((m) => m.snapshot.sequence);
+  reload();
+  await flushPromises();
+  assert.deepEqual(updates(), [1]);
+  chrome.postedToFrame.length = 0;
+  openWorkshopTab(t, chrome, "own");
+  sequence = 2;
+  reload();
+  await flushPromises();
+  assert.deepEqual(updates(), []);
+  // The waiting read carries over when the canvas reloads again.
+  openWorkshopTab(t, chrome, "own");
+  await flushPromises();
+  assert.deepEqual(updates(), []);
+  chrome.sendFrameMessage({ type: "alignment-focus", focus: "{}" });
+  await flushPromises();
+  assert.deepEqual(updates(), [1, 2]);
+});
+
 for (const [name, unrelated] of [["from another", { workspace: "other" }], ["without a", {}]]) {
   test(`Workshop chrome ignores a snapshot ${name} workspace`, async (t) => {
     const snapshots = [{ ...unrelated, sequence: 1000 }, { workspace: "own", sequence: 1 }];

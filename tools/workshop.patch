@@ -1154,11 +1154,14 @@
 -    document.title = title ? title + " · Lavish" : loadTimeTitle;
 +    document.title = title || loadTimeTitle;
    }
-@@ -4388,2 +4174,71 @@
+@@ -4388,2 +4174,74 @@
    }
 +  if (msg.type === "workshop-tab" && event.ports[0] && !ended) {
 +    workshopWorkspace = msg.workspace;
 +    readyFrame = undefined;
++    const previousReady = workshopReady;
++    workshopReady = Promise.withResolvers();
++    previousReady.resolve(workshopReady.promise);
 +    canvasContext = undefined;
 +    const port = event.ports[0],
 +      slot = "workshop:unsaved:" + key;
@@ -1226,7 +1229,7 @@
 +    return;
 +  }
    const messageSequence = ++artifactMessageSequence;
-@@ -4432,4 +4287,24 @@
+@@ -4432,4 +4290,24 @@
    }
 +  if (msg.type === "alignment-focus") {
 +    try {
@@ -1252,7 +1255,7 @@
 -    enqueuePrompt(msg.prompt);
 +    enqueuePrompt(msg.prompt, null, msg.sendNow === true);
      // Queued from inside the artifact, where the closed dock is the only sign it landed.
-@@ -4710,16 +4585,2 @@
+@@ -4710,16 +4588,2 @@
  copySnapshotButton.onclick = copyDomSnapshot;
 -exportArtifactButton.onclick = exportArtifact;
 -shareArtifactButton.onclick = openShareDialog;
@@ -1269,22 +1272,22 @@
 -copyShareSiteIdButton.onclick = () => copyToButton(shareSiteIdInput.value, copyShareSiteIdButton, "Copy site ID");
 -shareGenerateInput.onchange = syncSharePasswordInput;
  endButton.onclick = () => {
-@@ -4762,4 +4623,2 @@
+@@ -4762,4 +4626,2 @@
        closeWhiteboard();
 -    } else if (!shareDialog.hidden) {
 -      closeShareDialog();
      } else if (revisionsDrawerOpen) {
-@@ -4810,2 +4669,3 @@
+@@ -4810,2 +4672,3 @@
    socket.addEventListener("open", () => {
 +    if (liveEventFailures && !ended) refreshWorkshop();
      eventReconnectDelayMs = 500;
-@@ -4845,7 +4705,77 @@
+@@ -4845,7 +4708,77 @@
 
 -events.set("reload", () => {
 -  resetFrame().then((reloaded) => {
 -    if (reloaded) refreshWhiteboardSource();
 +let workshopWorkspace;
-+const workshopReady = Promise.withResolvers();
++let workshopReady = Promise.withResolvers();
 +let snapshotReads = 0;
 +let lastSuccessfulSnapshotRead = 0;
 +let failedSnapshotAfter = -1;
@@ -1360,7 +1363,7 @@
 +}
 +events.set("reload", () => refreshWorkshop());
  events.set("chrome-reload", (data) => reloadAfterServerRestart(String(data.reason || "")));
-@@ -4863,2 +4793,3 @@
+@@ -4863,2 +4796,3 @@
    noteAgentReply(entry.text);
 +  if (!ended) refreshWorkshop();
  });
