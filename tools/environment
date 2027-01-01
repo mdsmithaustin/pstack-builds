@@ -17,11 +17,15 @@ from pathlib import Path
 status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
 if os.getuid() == 0 or int(status["CapEff"], 16) or len(Path("/proc/net/route").read_text().splitlines()) > 1:
     raise SystemExit("Expected a nonroot process without capabilities and no external routes")
+pythons = {"26.04": (3, 14)}
+if sys.argv[1:] == ["recovery"]:
+    pythons["24.04"] = (3, 12)
 release = platform.freedesktop_os_release()
-if (release["ID"], release["VERSION_ID"], platform.machine()) != ("ubuntu", "26.04", "x86_64"):
-    raise SystemExit("Expected Ubuntu 26.04 x86-64")
-if sys.version_info < (3, 14):
-    raise SystemExit("Expected Python 3.14 or later")
+version = release["VERSION_ID"]
+if release["ID"] != "ubuntu" or version not in pythons or platform.machine() != "x86_64":
+    raise SystemExit(f"Expected Ubuntu {' or '.join(pythons)} x86-64")
+if sys.version_info < pythons[version]:
+    raise SystemExit(f"Expected Python {'.'.join(map(str, pythons[version]))} or later")
 node = subprocess.check_output(["node", "-p", "process.version + ' ' + process.versions.modules"], text=True)
 if node.strip() != "v26.13.1 147":
     raise SystemExit("Unexpected Node version or ABI")
@@ -37,16 +41,16 @@ except OSError as error:
     tcp = str(error)
 else:
     raise SystemExit("External TCP succeeded")
-print(json.dumps(dict(uid=os.getuid(), python=platform.python_version(), dnsDenied=dns, tcpDenied=tcp)), flush=True)
+print(json.dumps(dict(uid=os.getuid(), ubuntu=version, python=platform.python_version(), dnsDenied=dns, tcpDenied=tcp)), flush=True)
 subprocess.run(["dpkg-query", "-W", "-f=${binary:Package}\t${Version}\n"], check=True)
 """
 
 
-def probe(image):
+def probe(image, *, recovery=False):
     output = subprocess.check_output([
         "docker", "run", "--rm", "--pull=never", "--platform", PLATFORM, "--network", "none",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "ubuntu",
-        image, "python3", "-I", "-c", PROBE])
+        image, "python3", "-I", "-c", PROBE, *(["recovery"] if recovery else [])])
     evidence, packages = output.split(b"\n", 1)
     return json.loads(evidence), packages
 
@@ -79,7 +83,7 @@ def collect(directory):
     return receipt
 
 
-def exercise(directory):
+def exercise(directory, *, recovery=False):
     receipt = json.loads((directory / "receipt.json").read_bytes())
     image = receipt["image"]
     if not re.fullmatch("sha256:[0-9a-f]{64}", image) or receipt["sha256"] != digests(directory):
@@ -87,10 +91,10 @@ def exercise(directory):
     loaded = subprocess.check_output(["docker", "load", "-i", directory / ARCHIVE], text=True)
     if loaded.strip() != f"Loaded image ID: {image}":
         raise ValueError("Docker did not load the expected image ID")
-    evidence, packages = probe(image)
+    evidence, packages = probe(image, recovery=recovery)
     if packages != (directory / "packages.tsv").read_bytes():
         raise ValueError("Installed packages differ from the inventory")
-    return dict(image=image, platform=PLATFORM, ubuntu="26.04", node="26.13.1", abi=147,
+    return dict(image=image, platform=PLATFORM, node="26.13.1", abi=147,
                 network="none", capDrop="ALL", **evidence)
 
 

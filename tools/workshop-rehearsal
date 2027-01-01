@@ -209,7 +209,7 @@ def rehearse(media, key, work, *, browser=False):
     (inputs / "pstack.bundle").chmod(0o444)
     if browser:
         stage_browser(entries, restored, inputs, selection["pull_request"]["number"])
-    environment = runpy.run_path(str(TOOLS / "environment"))["exercise"](restored / "linux")
+    environment = runpy.run_path(str(TOOLS / "environment"))["exercise"](restored / "linux", recovery=True)
     if not environment["dnsDenied"] or not environment["tcpDenied"]:
         raise ValueError("Missing isolation evidence")
     builds, evidence = compare(environment["image"], inputs, commit, expected_digest, browser=browser)
