@@ -400,6 +400,42 @@ test("Workshop chrome refreshes after a reconnect and on a reply", async () => {
   assert.deepEqual(updates(), [1, 2]);
 });
 
+function openWorkshopTab(t, chrome, workspace) {
+  const { port1, port2 } = new MessageChannel();
+  t.after(() => port1.close());
+  for (const handler of chrome.messageHandlers())
+    handler({
+      source: chrome.element("artifact").contentWindow,
+      ports: [port2],
+      data: { type: "workshop-tab", workspace },
+    });
+}
+
+test("Workshop chrome holds a snapshot read until the canvas is ready", async (t) => {
+  const chrome = await createChromeHarness({
+    fetchImpl: async (url) => {
+      if (url.endsWith("/brief")) return { ok: true, json: async () => ({ sequence: 1 }) };
+      if (url.endsWith("/snapshot.json")) return { ok: true, json: async () => ({ workspace: "own", sequence: 1 }) };
+      return whiteboardFetch(url);
+    },
+  });
+  const messages = () => chrome.postedToFrame
+    .filter((m) => m.type === "workshop-update" || m.type === "workshop-saved")
+    .map((m) => m.type === "workshop-update" ? m.snapshot.sequence : [m.id, m.error]);
+  chrome.eventSource().listeners.get("reload")();
+  await flushPromises();
+  openWorkshopTab(t, chrome, "own");
+  await flushPromises();
+  assert.deepEqual(messages(), []);
+  // A save is acknowledged at once if its revision has already been accepted.
+  chrome.sendFrameMessage({ type: "workshop-write", id: "save-1", request: { action: "save" } });
+  await flushPromises();
+  assert.deepEqual(messages(), []);
+  chrome.sendFrameMessage({ type: "alignment-focus", focus: "{}" });
+  await flushPromises();
+  assert.deepEqual(messages(), [1, ["save-1", ""]]);
+});
+
 test("Workshop chrome ignores a snapshot from another workspace", async (t) => {
   const snapshots = [{ workspace: "other", sequence: 1000 }, { workspace: "own", sequence: 1 }];
   const chrome = await createChromeHarness({
@@ -410,14 +446,8 @@ test("Workshop chrome ignores a snapshot from another workspace", async (t) => {
   const updates = () => chrome.postedToFrame.filter((m) => m.type === "workshop-update").map((m) => m.snapshot.workspace);
   chrome.eventSource().listeners.get("reload")();
   await flushPromises();
-  const { port1, port2 } = new MessageChannel();
-  t.after(() => port1.close());
-  for (const handler of chrome.messageHandlers())
-    handler({
-      source: chrome.element("artifact").contentWindow,
-      ports: [port2],
-      data: { type: "workshop-tab", workspace: "own" },
-    });
+  openWorkshopTab(t, chrome, "own");
+  chrome.sendFrameMessage({ type: "alignment-focus", focus: "{}" });
   await flushPromises();
   assert.deepEqual(updates(), []);
   chrome.runTimers(800);

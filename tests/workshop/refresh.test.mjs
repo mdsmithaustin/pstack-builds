@@ -176,6 +176,46 @@ test('three revisions reach the open graph after site/ is restored', async t => 
   }
 })
 
+test('an older diagram read that finishes late does not replace a newer one', async t => {
+  const view = await review(t)
+  await view.ready()
+  const artifact = view.page.frameLocator('#artifact')
+  await artifact.getByText('Sketch a change on the whiteboard').click()
+  const whiteboard = artifact.locator('.sketch iframe[title="Excalidraw whiteboard"]')
+  await whiteboard.contentFrame().locator('.excalidraw canvas').first().waitFor()
+  const frame = await (await whiteboard.elementHandle()).contentFrame()
+  await frame.evaluate(() => {
+    window.sources = []
+    window.addEventListener('message', ({ data }) => {
+      if (data?.type === 'lavish-whiteboard:sourceChanged') window.sources.push(data.source)
+    })
+  })
+  const received = async count => {
+    await frame.waitForFunction(n => window.sources.length >= n, count)
+    const sources = await frame.evaluate(() => window.sources)
+    return sources.map(source => ['Resend', 'Reconnect', 'Recover'].filter(action => source.includes(action)))
+  }
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  await view.page.route('**/mermaid-sources', async route => {
+    const response = await route.fetch()
+    started.resolve()
+    await release.promise
+    await route.fulfill({ response })
+  }, { times: 1 })
+  view.dropped = ['reload']
+  await view.revise('Resend')
+  await started.promise
+  await view.revise('Reconnect')
+  assert.deepEqual(await received(1), [['Reconnect']])
+  const late = view.page.waitForResponse('**/mermaid-sources')
+  release.resolve()
+  await (await late).finished()
+  await view.revise('Recover')
+  await view.shows('Recover', 'Reconnect')
+  assert.deepEqual(await received(2), [['Reconnect'], ['Recover']])
+})
+
 test('a revision saved while the canvas loads is not lost', async t => {
   const view = await review(t)
   const release = Promise.withResolvers()
