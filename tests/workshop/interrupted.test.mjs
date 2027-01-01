@@ -141,24 +141,28 @@ test('a kill after the feedback write keeps the message through every other comm
   assert.equal(json('state.json').rounds.length, 1)
 })
 
-test('an experiment cut short by a kill is written whole on retry', async t => {
-  const { root, at, json, session, opened, send, cli, replies } = await review(t)
-  const experiment = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'experiment.json')))
-  const data = { key: opened.key, command: 'module', module: experiment }
-  await send('Workshop / Reuse experiment\n\nContext data:\n' + JSON.stringify(data), { tag: 'button' })
+function killHalfway(root, target) {
   const kill = root + '/kill.mjs'
   fs.writeFileSync(kill, `import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 const write = fs.writeFileSync
 fs.writeFileSync = (file, body, ...rest) => {
-  if (!String(file).includes('/session/modules/')) return write(file, body, ...rest)
+  if (!${target}.test(file)) return write(file, body, ...rest)
   write(file, body.slice(0, body.length / 2), ...rest)
   process.kill(process.pid, 'SIGKILL')
 }
 syncBuiltinESMExports()
 `)
+  return ['--import', kill]
+}
+
+test('an experiment cut short by a kill is written whole on retry', async t => {
+  const { root, at, json, session, opened, send, cli, replies } = await review(t)
+  const experiment = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'experiment.json')))
+  const data = { key: opened.key, command: 'module', module: experiment }
+  await send('Workshop / Reuse experiment\n\nContext data:\n' + JSON.stringify(data), { tag: 'button' })
   const before = fs.readdirSync(at('modules'))
-  assert.equal(cli('next', '2', {}, ['--import', kill]).signal, 'SIGKILL')
+  assert.equal(cli('next', '2', {}, killHalfway(root, /\/session\/modules\//)).signal, 'SIGKILL')
   const [partial] = fs.readdirSync(at('modules')).filter(name => !before.includes(name))
   const [name] = partial.match(/^[a-f0-9]{64}\.json/)
   if (partial !== name) fs.copyFileSync(at('modules/' + partial), at('modules/' + name))
@@ -171,6 +175,54 @@ syncBuiltinESMExports()
   assert.equal(title, 'A new proposal')
   assert.deepEqual(experiments.find(item => item.id === experiment.id), experiment)
   assert.equal(replies('Updated the proposal.'), 1)
+})
+
+// Answers the Codex requests Workshop makes to read one Figma frame.
+function fakeFigma(root) {
+  fs.writeFileSync(root + '/codex', `#!/usr/bin/env node
+if (process.argv[2] === 'mcp') {
+  console.log(JSON.stringify([{ enabled: true, name: 'Figma', transport: { url: 'https://mcp.figma.com/mcp' } }]))
+} else require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line)
+  if (id == null) return
+  const content = {
+    get_metadata: { type: 'text', text: '<frame id="1:5" name="Return" width="100" height="80" />' },
+    get_screenshot: { type: 'image', mimeType: 'image/png', data: '${pixel.toString('base64')}' },
+  }
+  const result = {
+    'thread/start': { thread: { id: 'test' } },
+    'mcpServerStatus/list': { data: [{ name: 'Figma', tools: { get_metadata: {}, get_screenshot: {} } }] },
+    'mcpServer/tool/call': { content: [content[params?.tool]] },
+  }[method] ?? {}
+  console.log(JSON.stringify({ id, result }))
+})
+`, { mode: 0o700 })
+  return { PATH: root + path.delimiter + process.env.PATH }
+}
+
+test('a Figma frame cut short by a kill is recovered once with its image whole', async t => {
+  const { root, at, json, send, saved, cli, replies } = await review(t)
+  const env = fakeFigma(root)
+  const link = 'https://www.figma.com/design/ABC/Returns?node-id=1-5'
+  await send(link)
+  const targets = [/\/session\/references\/.+\.json/, /\/session\/references\/.+\.png/, /\/site\/references\/.+\.png/]
+  for (const target of targets) {
+    const { signal, stdout } = cli('next', '2', env, killHalfway(root, target))
+    assert.equal(signal, 'SIGKILL', `${target} was not reached: ${stdout}`)
+    assert.deepEqual(saved(1), [link])
+  }
+
+  for (let n = 0; n < 2; n++) {
+    const { status, stderr } = cli('next', '1', env)
+    assert.equal(status, 0, stderr)
+  }
+  const { draft, rounds } = json('state.json')
+  assert.equal(draft.sources?.length, 1)
+  const image = draft.sources[0].reference.snapshot.sha256 + '.png'
+  for (const folder of ['references/', 'site/references/'])
+    assert.deepEqual(fs.readFileSync(at(folder + image)), pixel, folder)
+  assert.equal(rounds.length, 1)
+  assert.equal(replies('Review the Figma frame'), 1)
 })
 
 test('a message saved as the review ends survives reopening', async t => {
