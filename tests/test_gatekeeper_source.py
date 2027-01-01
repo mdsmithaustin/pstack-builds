@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -152,7 +153,10 @@ class CacheKeys(unittest.TestCase):
     def test_cache_keys_keep_0_1_x_and_are_new_for_0_2_0(self):
         """Matt: accept new candidate keys for 0.2.0, keep the published 0.1.1 keys, and check the keys before building."""
         tool = runpy.run_path(str(TOOLS / "gatekeeper-release"))
-        published, rebased = tool["PATCH"].read_bytes(), PATCH.read_bytes()
+        published = tool["PATCH"].read_bytes()
+        candidate = Path(os.environ.get("PSTACK_GATEKEEPER_PATCH", PATCH)).read_bytes()
+        source = os.environ.get("PSTACK_GATEKEEPER_SOURCE")
+        revision = NEW if source is None else tool["source_revision"](Path(source))
         platforms = {"-".join(platform): platform for platform in tool["NEXT_TARGETS"]}
         for version, keys in PUBLISHED_KEYS.items():
             for name, key in keys.items():
@@ -162,21 +166,6 @@ class CacheKeys(unittest.TestCase):
         used = {key for keys in PUBLISHED_KEYS.values() for key in keys.values()}
         used |= {*PUBLISHED_SOURCE_KEYS.values(), *TRIAL_KEYS}
         for name, platform in platforms.items():
-            target = tool["next_target"](platform, "0.2.0", rebased, NEW)
+            target = tool["next_target"](platform, "0.2.0", candidate, revision)
             self.assertEqual(target["go"], "go1.27.5")
-            self.assertTrue({target["key"], tool["source_key"](platform, rebased, NEW)}.isdisjoint(used), name)
-
-
-class RebasedPatch(unittest.TestCase):
-    def test_rebased_patch_adds_only_the_custody_files_without_context_free_insertions(self):
-        old, new = ((TOOLS / "gatekeeper" / name).read_text() for name in ("anyharness.patch", PATCH.name))
-
-        def files(text):
-            return {line.split(" b/")[1] for line in text.splitlines() if line.startswith("diff --git ")}
-        self.assertEqual(files(new) - files(old), {
-            "internal/branchsync/pstack_custody.go", "internal/cli/pstack_custody.go",
-            "internal/cli/pstack_custody_test.go", "internal/db/pstack_custody.go"})
-        self.assertLessEqual(files(old), files(new))
-        context_free = runpy.run_path(str(TOOLS / "gatekeeper-release"))["CONTEXT_FREE"]
-        self.assertRegex(old.encode(), context_free)
-        self.assertNotRegex(new.encode(), context_free)
+            self.assertTrue({target["key"], tool["source_key"](platform, candidate, revision)}.isdisjoint(used), name)

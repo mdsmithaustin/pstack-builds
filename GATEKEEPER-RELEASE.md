@@ -207,14 +207,16 @@ Use the `proxy` and `image` values from the steps above. Set `go` to `go1.27.5.l
 ### Check the cache keys
 
 PStack caches each build under its `key`, or under its `source_key` when it builds from source. Reusing a key would
-leave an older binary in place. Build `0.2.0` only from the patch that has `pstack-custody`, and run this check first:
+leave an older binary in place. Build `0.2.0` only from the patch that has `pstack-custody`. Run this check before the
+candidate builds, and again before the reviewed rebuilds whenever `patch` or `source` is set to a different file:
 
 ```sh
-python3 -B -m unittest discover -s tests -p test_gatekeeper_source.py -k cache_keys
+PSTACK_GATEKEEPER_PATCH="$patch" PSTACK_GATEKEEPER_SOURCE="$source" \
+  python3 -B -m unittest discover -s tests -p test_gatekeeper_source.py -k cache_keys
 ```
 
-It checks that the `0.1.0` and `0.1.1` keys still match the published contracts, and that no `0.2.0` key matches them
-or an earlier `0.2.0` trial. Require `OK` from a nonempty run.
+It reads the patch and source that the build will use. It checks that the `0.1.0` and `0.1.1` keys still match the
+published contracts, and that no `0.2.0` key matches them or an earlier `0.2.0` trial. Require `OK` from a nonempty run.
 
 Anyone who prepared an earlier `0.2.0` trial should delete its folders from `~/.cache/pstack/no-mistakes`. An absolute
 `XDG_CACHE_HOME` replaces `~/.cache`. The new keys never use those folders. The test lists their names in `TRIAL_KEYS`.
