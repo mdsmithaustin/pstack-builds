@@ -285,7 +285,7 @@ function renderPresence(state) {`,
   if(!response.ok)throw Error('Could not read workshop revision');
   const snapshot=await response.json();
   await workshopReady.promise;
-  if(snapshot.workspace!==workshopWorkspace)throw Error('Snapshot belongs to another workshop');
+  if(!snapshot.workspace||snapshot.workspace!==workshopWorkspace)throw Error('Snapshot belongs to another workshop');
   if(snapshot.sequence<=workshopSeq)return;
   workshopSeq=snapshot.sequence;
   postToFrame({type:'workshop-update',snapshot});

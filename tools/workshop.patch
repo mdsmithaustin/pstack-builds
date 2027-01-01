@@ -1305,8 +1305,8 @@
 +  const response = await fetch("/artifact/" + encodeURIComponent(key) + "/snapshot.json", { cache: "no-store" });
 +  if (!response.ok) throw Error("Could not read workshop revision");
 +  const snapshot = await response.json();
-+  if (snapshot.workspace !== undefined) await workshopReady.promise;
-+  if (snapshot.workspace !== workshopWorkspace) throw Error("Snapshot belongs to another workshop");
++  await workshopReady.promise;
++  if (!snapshot.workspace || snapshot.workspace !== workshopWorkspace) throw Error("Snapshot belongs to another workshop");
 +  const { sequence } = snapshot;
 +  if (!Number.isSafeInteger(sequence) || sequence < minimum) throw Error("Workshop revision unavailable");
 +  if (sequence > workshopSeq) {
