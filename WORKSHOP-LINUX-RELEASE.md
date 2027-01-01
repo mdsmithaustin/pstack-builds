@@ -7,17 +7,27 @@ It ignores uncommitted application changes.
 
 ## Prepare the builder image
 
-Build the Linux image from `tools/workshop/Dockerfile` and keep it as
-[Retain the Linux build image](ENVIRONMENT.md) describes. Set `media` to that directory.
-Ubuntu package versions can change when the Dockerfile is
-built again, so a new image may produce different digests. Check the digests below
-after any image change.
+Load the retained image. The digests below come from these two images.
 
-The image ID comes from the retained receipt. Run each step as a
-non-root user. Mount inputs read-only and give each step a new, empty output directory.
+| Platform | Saved file | File SHA-256 | Image ID |
+| --- | --- | --- | --- |
+| linux/amd64 | `linux-image.tar` | `64fb256eb2353b71bca77ac1044f742c5a114b9b773cb6193cdcd6365a74ebba` | `sha256:b712d73fe089dfd65b542b9420d42feb889f1f90f3b9886a1b16edbf15e41c89` |
+| linux/arm64 | `linux-arm64-image.tar` | `627e0ebfb74b5db7d4975d2caac4561e9639c2b57f5058e717afbb692f7d5502` | `sha256:0a12e07422f03a53059660ab66dceb663ddbba283443b1079c626ffe180fdae2` |
+
+Set `media` to the directory that holds the saved file. Check the file's SHA-256, load it,
+and stop unless every command succeeds and the loaded image has the listed ID.
+Image IDs depend on Docker's image store type, so use the store type that saved the image.
 
 ```bash
-image=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["image"])' "$media/receipt.json")
+image=sha256:b712d73fe089dfd65b542b9420d42feb889f1f90f3b9886a1b16edbf15e41c89
+echo "64fb256eb2353b71bca77ac1044f742c5a114b9b773cb6193cdcd6365a74ebba  $media/linux-image.tar" | shasum -a 256 -c - &&
+  docker load -i "$media/linux-image.tar" &&
+  test "$(docker image inspect --format '{{.Id}}' "$image")" = "$image"
+```
+
+Run each step as a non-root user. Mount inputs read-only and give each step a new, empty output directory.
+
+```bash
 docker_options=(--rm --platform linux/amd64 --pull=never --user "$(id -u):$(id -g)"
   -v "$PWD:/builds:ro")
 ```
@@ -104,21 +114,20 @@ Obtain maintainer approval before publication. Distribute only the runtime to Wo
 
 ## Build for Ubuntu ARM64
 
-Use an ARM64 host whose Docker runs linux/arm64 natively. Build the image once and keep its ID.
-That definition differs from `tools/workshop/Dockerfile` only in the Node tarball.
-Check the digests below after any image change.
+Use an ARM64 host whose Docker runs linux/arm64 natively. Load the retained ARM64 image
+as [Prepare the builder image](#prepare-the-builder-image) describes.
 
 ```bash
-image=$(docker build --platform linux/arm64 --provenance=false --load -q - < tools/workshop/Dockerfile.arm64)
+image=sha256:0a12e07422f03a53059660ab66dceb663ddbba283443b1079c626ffe180fdae2
+echo "627e0ebfb74b5db7d4975d2caac4561e9639c2b57f5058e717afbb692f7d5502  $media/linux-arm64-image.tar" | shasum -a 256 -c - &&
+  docker load -i "$media/linux-arm64-image.tar" &&
+  test "$(docker image inspect --format '{{.Id}}' "$image")" = "$image"
+```
+
+```bash
 docker_options=(--rm --platform linux/arm64 --pull=never --user "$(id -u):$(id -g)"
   -v "$PWD:/builds:ro")
 ```
-
-`tools/environment` retains only the AMD64 image. Save this one with
-`docker save -o linux-arm64-image.tar "$image"` and keep the image ID and the archive's SHA-256 with it.
-Use the same Docker image store type for saving and loading so image IDs match.
-To restore, check that SHA-256 and run `docker load -i linux-arm64-image.tar`.
-Stop unless `docker image inspect --format '{{.Id}}' "$image"` prints the saved ID.
 
 Follow the steps above with these values. Use `workshop-source-linux-arm64-f1929ced.tar.gz` from the
 published `workshop-linux-arm64-` release as the source asset. The tag in `release.json` starts with
@@ -130,3 +139,22 @@ published `workshop-linux-arm64-` release as the source asset. The tag in `relea
   It holds the same source archive as the x64 asset and the ARM64 pnpm index.
 
 Test open, edit, save, and reopen with the runtime on a clean Ubuntu ARM64 host.
+
+## Replace the retained images
+
+This section applies only when the maintainer decides to replace the retained images.
+Ubuntu package versions can change when a Dockerfile is built again, so a new image may
+produce different digests. Check every pinned digest again, then update the image table and
+load commands above.
+
+For AMD64, build and keep the image from `tools/workshop/Dockerfile` as
+[Retain the Linux build image](ENVIRONMENT.md) describes.
+
+For ARM64, build on a native ARM64 host. `tools/workshop/Dockerfile.arm64` differs from the
+AMD64 definition only in the Node tarball. `tools/environment` retains only the AMD64 image,
+so save this one yourself and record its ID and the file's SHA-256.
+
+```bash
+image=$(docker build --platform linux/arm64 --provenance=false --load -q - < tools/workshop/Dockerfile.arm64)
+docker save -o linux-arm64-image.tar "$image"
+```

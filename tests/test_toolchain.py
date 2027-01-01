@@ -26,8 +26,8 @@ LOCATIONS = [
     ("tools/workshop/Dockerfile", rf"dist/v{VERSION}/", {PIN["node-release"]}),
     ("tools/workshop/Dockerfile.arm64", rf"dist/v{VERSION}/", {PIN["node-release"]}),
     ("tools/environment", rf'v{VERSION} 147|node="{VERSION}"', {PIN["node-release"]}),
-    ("tools/environment", rf'ubuntu="{VERSION}"|"ubuntu", "{VERSION}"', {PIN["ubuntu-release"]}),
-    ("tools/environment", r"version_info < \((.*?)\)", {MINIMUM["python"].replace(".", ", ")}),
+    ("tools/environment", rf'pythons = \{{"{VERSION}"', {PIN["ubuntu-release"]}),
+    ("tools/environment", r"pythons = \{.*?: \((.*?)\)", {MINIMUM["python"].replace(".", ", ")}),
     ("tools/rebuild", rf'baseline != "{VERSION}"', {PIN["ubuntu-release"]}),
     *((name, rf"Ubuntu {VERSION}", {PIN["ubuntu-release"]}) for name in (
         "ENVIRONMENT.md", "REBUILD.md", "WORKSHOP-LINUX-RELEASE.md", "tools/rebuild_workshop.md",
