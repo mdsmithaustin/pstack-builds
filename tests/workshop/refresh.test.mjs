@@ -191,7 +191,8 @@ test('an older diagram read that finishes late does not replace a newer one', as
     })
   })
   const received = async count => {
-    await frame.waitForFunction(n => window.sources.length >= n, count)
+    // The whiteboard is below the fold, where Chromium pauses the animation frames Playwright polls on by default.
+    await frame.waitForFunction(n => window.sources.length >= n, count, { polling: 100 })
     const sources = await frame.evaluate(() => window.sources)
     return sources.map(source => ['Resend', 'Reconnect', 'Recover'].filter(action => source.includes(action)))
   }
