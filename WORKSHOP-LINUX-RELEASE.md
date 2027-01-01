@@ -89,7 +89,7 @@ Reject any digest mismatch or missing checksum output.
 shasum -a 256 "$release_dir"/release/*.tar.gz
 ```
 
-- `pstack-workshop-linux-x64.tar.gz` must match `pending-rebuild-after-36`.
+- `pstack-workshop-linux-x64.tar.gz` must match `72dc377577f99ce682fd6ebb022cee449e548e847e544f68903450081a6f7786`.
   Keep the runtime intact with its licenses, notices, and editor build record.
   The included README describes the standalone pilot sample on Ubuntu.
   The build record keeps the Ubuntu release and toolchain and leaves out the builder kernel.
@@ -124,7 +124,7 @@ Follow the steps above with these values. Use `workshop-source-linux-arm64-f1929
 published `workshop-linux-arm64-` release as the source asset. The tag in `release.json` starts with
 `workshop-linux-arm64-`. The pnpm index differs by platform, so the x64 source asset cannot build ARM64.
 
-- `pstack-workshop-linux-arm64.tar.gz` must match `pending-rebuild-after-36`.
+- `pstack-workshop-linux-arm64.tar.gz` must match `2843f7dbe6b7214a3d4b8bc3d06cfaa80fcec238cec2b55904ce93ef13f6368b`.
   Its README names Ubuntu 26.04 ARM64, and its build record names `linux` and `arm64`.
 - `workshop-source-linux-arm64-f1929ced.tar.gz` must match `74a34e0bd253fb66195170c69ee153510b9efd0db2cc015eeaa4cc08b63430b8`.
   It holds the same source archive as the x64 asset and the ARM64 pnpm index.
