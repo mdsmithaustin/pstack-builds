@@ -135,6 +135,38 @@ class SourceSelection(unittest.TestCase):
             assemble("mixed", inputs=mixed, version="0.2.0")
 
 
+# Keys in the published 0.1.0 and 0.1.1 contracts. A 0.1.x source_key does not depend on the version.
+PUBLISHED_KEYS = {
+    "0.1.0": {"linux-amd64": "4f75e91a893e1cd2e907b240"},
+    "0.1.1": {"darwin-arm64": "f7a0022e15820ca6aa090d15", "linux-amd64": "669d348030a5d035be3c2378",
+              "linux-arm64": "ec4d58aee387529d41f51006"},
+}
+PUBLISHED_SOURCE_KEYS = {"darwin-arm64": "f7a0022e15820ca6aa090d15", "linux-amd64": "cf16f43d27d3e0ca97d10fe2",
+                         "linux-arm64": "ce87c8f9bf2f197e0cd9949c"}
+# The unpublished 0.2.0 trial from Go 1.25.0, before the engine reported custody.
+TRIAL_KEYS = {"a713a1b424f6a9dc0825348a", "f2196b3a50f9192580082d84", "595182f2932fd30fbb9bf1a2",
+              "12bdf03d1f305fd4663f9322", "5c64361b0a10fceb4eb621c7"}
+
+
+class CacheKeys(unittest.TestCase):
+    def test_cache_keys_keep_0_1_x_and_are_new_for_0_2_0(self):
+        """Matt: accept new candidate keys for 0.2.0, keep the published 0.1.1 keys, and check the keys before building."""
+        tool = runpy.run_path(str(TOOLS / "gatekeeper-release"))
+        published, rebased = tool["PATCH"].read_bytes(), PATCH.read_bytes()
+        platforms = {"-".join(platform): platform for platform in tool["NEXT_TARGETS"]}
+        for version, keys in PUBLISHED_KEYS.items():
+            for name, key in keys.items():
+                self.assertEqual(tool["next_target"](platforms[name], version, published)["key"], key)
+        for name, key in PUBLISHED_SOURCE_KEYS.items():
+            self.assertEqual(tool["source_key"](platforms[name], published), key)
+        used = {key for keys in PUBLISHED_KEYS.values() for key in keys.values()}
+        used |= {*PUBLISHED_SOURCE_KEYS.values(), *TRIAL_KEYS}
+        for name, platform in platforms.items():
+            target = tool["next_target"](platform, "0.2.0", rebased, NEW)
+            self.assertEqual(target["go"], "go1.27.5")
+            self.assertTrue({target["key"], tool["source_key"](platform, rebased, NEW)}.isdisjoint(used), name)
+
+
 class RebasedPatch(unittest.TestCase):
     def test_rebased_patch_adds_only_the_custody_files_without_context_free_insertions(self):
         old, new = ((TOOLS / "gatekeeper" / name).read_text() for name in ("anyharness.patch", PATCH.name))
