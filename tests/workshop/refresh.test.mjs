@@ -129,6 +129,8 @@ test('one 503 after a reconnect is retried', async t => {
 
 test('a stale snapshot is ignored', async t => {
   const view = await review(t)
+  // Leave one refresh per revision, so a late second one cannot take the stale response.
+  view.dropped = ['reload']
   await view.ready()
   await view.revise('Resend')
   await view.shows('Resend', 'Retry')
@@ -141,7 +143,6 @@ test('a stale snapshot is ignored', async t => {
   await view.disconnect()
   await response
   requested()
-  view.dropped = ['reload']
   await view.revise('Recover')
   await view.shows('Recover', 'Reconnect')
   assert.deepEqual((await delivered()).map(s => s.sequence), [view.snapshot().sequence])
