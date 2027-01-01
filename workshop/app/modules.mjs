@@ -11,7 +11,10 @@ export function moduleStore(dir) {
       const body = json(exp)
       const key = createHash('sha256').update(body).digest('hex')
       const name = root + '/' + key + '.json'
-      if (!fs.existsSync(name)) fs.writeFileSync(name, body, { flag: 'wx' })
+      if (!fs.existsSync(name) || fs.readFileSync(name, 'utf8') !== body) {
+        fs.writeFileSync(name + '.new', body)
+        fs.renameSync(name + '.new', name)
+      }
       return { id: exp.id, key }
     })
   }

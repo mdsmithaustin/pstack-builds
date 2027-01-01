@@ -141,6 +141,38 @@ test('a kill after the feedback write keeps the message through every other comm
   assert.equal(json('state.json').rounds.length, 1)
 })
 
+test('an experiment cut short by a kill is written whole on retry', async t => {
+  const { root, at, json, session, opened, send, cli, replies } = await review(t)
+  const experiment = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, 'experiment.json')))
+  const data = { key: opened.key, command: 'module', module: experiment }
+  await send('Workshop / Reuse experiment\n\nContext data:\n' + JSON.stringify(data), { tag: 'button' })
+  const kill = root + '/kill.mjs'
+  fs.writeFileSync(kill, `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const write = fs.writeFileSync
+fs.writeFileSync = (file, body, ...rest) => {
+  if (!String(file).includes('/session/modules/')) return write(file, body, ...rest)
+  write(file, body.slice(0, body.length / 2), ...rest)
+  process.kill(process.pid, 'SIGKILL')
+}
+syncBuiltinESMExports()
+`)
+  const before = fs.readdirSync(at('modules'))
+  assert.equal(cli('next', '2', {}, ['--import', kill]).signal, 'SIGKILL')
+  const [partial] = fs.readdirSync(at('modules')).filter(name => !before.includes(name))
+  const [name] = partial.match(/^[a-f0-9]{64}\.json/)
+  if (partial !== name) fs.copyFileSync(at('modules/' + partial), at('modules/' + name))
+  assert.throws(() => json('modules/' + name), SyntaxError)
+
+  await session('next', '1')
+  const { key } = await session('status')
+  await session('revise', proposal(key))
+  const { title, experiments } = json('current.json')
+  assert.equal(title, 'A new proposal')
+  assert.deepEqual(experiments.find(item => item.id === experiment.id), experiment)
+  assert.equal(replies('Updated the proposal.'), 1)
+})
+
 test('a message saved as the review ends survives reopening', async t => {
   const { json, at, session, send } = await review(t)
   await send(first)
