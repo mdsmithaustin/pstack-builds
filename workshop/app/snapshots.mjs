@@ -81,17 +81,24 @@ function verifyNode(details, link) {
   if (details.frame.id !== id) throw Error('Evidence belongs to another Figma node')
 }
 
+const present = (file) => !!fs.lstatSync(file, { throwIfNoEntry: false })
+function place(file, bytes) {
+  fs.rmSync(file + '.new', { force: true })
+  fs.writeFileSync(file + '.new', bytes, { flag: 'wx', mode: 0o600 })
+  fs.renameSync(file + '.new', file)
+}
+
 function store(dir, assets, records = new Map()) {
   for (const [hash, bytes] of records) {
     const dest = path.join(folder(dir, true), hash + '.json')
-    if (!fs.existsSync(dest)) fs.writeFileSync(dest, bytes, { flag: 'wx', mode: 0o600 })
+    if (!present(dest)) place(dest, bytes)
     else if (!fs.lstatSync(dest).isFile() || !bytes.equals(fs.readFileSync(dest)))
       throw Error('Evidence digest mismatch')
   }
   for (const [hash, bytes] of assets) {
     const dest = path.join(folder(dir, true), hash + '.png')
-    if (fs.existsSync(dest)) png(dest, hash)
-    else fs.writeFileSync(dest, bytes, { flag: 'wx', mode: 0o600 })
+    if (present(dest)) png(dest, hash)
+    else place(dest, bytes)
   }
 }
 
@@ -163,7 +170,7 @@ export function publishSnapshots(dir, site, screens, ...models) {
   if (!fs.existsSync(path.join(site, 'references'))) return
   const sub = folder(site)
   for (const name of fs.readdirSync(sub)) {
-    if (/^[a-f0-9]{64}\.png$/.test(name) && !visible.has(name.slice(0, 64))) fs.unlinkSync(path.join(sub, name))
+    if (/^[a-f0-9]{64}\.png(\.new)?$/.test(name) && !visible.has(name.slice(0, 64))) fs.unlinkSync(path.join(sub, name))
   }
 }
 
