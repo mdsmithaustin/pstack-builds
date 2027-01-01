@@ -16,7 +16,7 @@ TARGETS = {
     ("darwin", "arm64"): dict(
         prefix="workshop-macos-arm64",
         runtime="pstack-workshop-darwin-arm64.tar.gz",
-        sha256="21f8f75ea717dbef13c73d1b3346ad46b6395e3c58c76428bd68dee712eae1d4",
+        sha256="pending-rebuild-after-36",
         source="workshop-source-f1929ced.tar.gz",
         bundle_sha256="a7655edcfa229075e672ffd19571f47054c66646a9037970832e6f8f6cad1114",
         store="86444375c40e521c551d8177b81b2a40fad925edc49f57bc91a0a5cd33390414",
@@ -24,7 +24,7 @@ TARGETS = {
     ("linux", "x86_64"): dict(
         prefix="workshop-linux-x64",
         runtime="pstack-workshop-linux-x64.tar.gz",
-        sha256="d9a598a3bc9a8cf68db4451449950dce7e141235544f8b983c97fa4454fd9ee0",
+        sha256="pending-rebuild-after-36",
         source="workshop-source-linux-x64-f1929ced.tar.gz",
         bundle_sha256="ca5b23bd9844e17d53701819240da68260b383f340684cb3930f3a63c3cad6f2",
         store="21e8d6cd32a490297a021f8a542ea004edf8c599f53867be33e78d66dc7e00c2",
@@ -33,7 +33,7 @@ TARGETS = {
     ("linux", "aarch64"): dict(
         prefix="workshop-linux-arm64",
         runtime="pstack-workshop-linux-arm64.tar.gz",
-        sha256="e0c75313a5e07bc25b7e3b766bd6c5eea3e313ddcf65d9e25e2e4b0da818121f",
+        sha256="pending-rebuild-after-36",
         source="workshop-source-linux-arm64-f1929ced.tar.gz",
         bundle_sha256="74a34e0bd253fb66195170c69ee153510b9efd0db2cc015eeaa4cc08b63430b8",
         store="2ba531e982378fdc5a10a704cf78d5da213ac651b230a02f155dbff8eea3ca0e",

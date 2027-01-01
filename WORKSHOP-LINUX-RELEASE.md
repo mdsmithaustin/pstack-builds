@@ -8,17 +8,16 @@ It ignores uncommitted application changes.
 ## Prepare the builder image
 
 Build the Linux image from `tools/workshop/Dockerfile` and keep it as
-[Retain the Linux build image](ENVIRONMENT.md) describes. The pinned digests come from
-the retained image `sha256:f475497ffc13fcad5d6f5abe453c9b7616ed0f65ae29248b75d74d4b0d7cfe64`,
-built from that Dockerfile. Ubuntu package versions can change when the Dockerfile is
+[Retain the Linux build image](ENVIRONMENT.md) describes. Set `media` to that directory.
+Ubuntu package versions can change when the Dockerfile is
 built again, so a new image may produce different digests. Check the digests below
 after any image change.
 
-Set `image` to the retained image ID. Run each step as a
+The image ID comes from the retained receipt. Run each step as a
 non-root user. Mount inputs read-only and give each step a new, empty output directory.
 
 ```bash
-image=sha256:f475497ffc13fcad5d6f5abe453c9b7616ed0f65ae29248b75d74d4b0d7cfe64
+image=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["image"])' "$media/receipt.json")
 docker_options=(--rm --platform linux/amd64 --pull=never --user "$(id -u):$(id -g)"
   -v "$PWD:/builds:ro")
 ```
@@ -90,7 +89,7 @@ Reject any digest mismatch or missing checksum output.
 shasum -a 256 "$release_dir"/release/*.tar.gz
 ```
 
-- `pstack-workshop-linux-x64.tar.gz` must match `d9a598a3bc9a8cf68db4451449950dce7e141235544f8b983c97fa4454fd9ee0`.
+- `pstack-workshop-linux-x64.tar.gz` must match `pending-rebuild-after-36`.
   Keep the runtime intact with its licenses, notices, and editor build record.
   The included README describes the standalone pilot sample on Ubuntu.
   The build record keeps the Ubuntu release and toolchain and leaves out the builder kernel.
@@ -105,29 +104,27 @@ Obtain maintainer approval before publication. Distribute only the runtime to Wo
 
 ## Build for Ubuntu ARM64
 
-Use an ARM64 host whose Docker runs linux/arm64 natively. Build the image once with
-`docker build --platform linux/arm64 --provenance=false --load -q - < tools/workshop/Dockerfile.arm64`.
-That definition differs from `tools/workshop/Dockerfile` only in the Node tarball. The ARM64 digests
-come from the retained image `sha256:2c34a378f5105e7cd2211024c2c83efbe1d58f7f2750e2a2f9c6b041f8ff20fd`.
+Use an ARM64 host whose Docker runs linux/arm64 natively. Build the image once and keep its ID.
+That definition differs from `tools/workshop/Dockerfile` only in the Node tarball.
 Check the digests below after any image change.
 
 ```bash
-image=sha256:2c34a378f5105e7cd2211024c2c83efbe1d58f7f2750e2a2f9c6b041f8ff20fd
+image=$(docker build --platform linux/arm64 --provenance=false --load -q - < tools/workshop/Dockerfile.arm64)
 docker_options=(--rm --platform linux/arm64 --pull=never --user "$(id -u):$(id -g)"
   -v "$PWD:/builds:ro")
 ```
 
 `tools/environment` retains only the AMD64 image. Save this one with
-`docker save -o linux-arm64-image.tar "$image"` and keep the archive's SHA-256 with it.
+`docker save -o linux-arm64-image.tar "$image"` and keep the image ID and the archive's SHA-256 with it.
 Use the same Docker image store type for saving and loading so image IDs match.
 To restore, check that SHA-256 and run `docker load -i linux-arm64-image.tar`.
-Stop unless `docker image inspect --format '{{.Id}}' "$image"` prints the ID above.
+Stop unless `docker image inspect --format '{{.Id}}' "$image"` prints the saved ID.
 
 Follow the steps above with these values. Use `workshop-source-linux-arm64-f1929ced.tar.gz` from the
 published `workshop-linux-arm64-` release as the source asset. The tag in `release.json` starts with
 `workshop-linux-arm64-`. The pnpm index differs by platform, so the x64 source asset cannot build ARM64.
 
-- `pstack-workshop-linux-arm64.tar.gz` must match `e0c75313a5e07bc25b7e3b766bd6c5eea3e313ddcf65d9e25e2e4b0da818121f`.
+- `pstack-workshop-linux-arm64.tar.gz` must match `pending-rebuild-after-36`.
   Its README names Ubuntu 26.04 ARM64, and its build record names `linux` and `arm64`.
 - `workshop-source-linux-arm64-f1929ced.tar.gz` must match `74a34e0bd253fb66195170c69ee153510b9efd0db2cc015eeaa4cc08b63430b8`.
   It holds the same source archive as the x64 asset and the ARM64 pnpm index.

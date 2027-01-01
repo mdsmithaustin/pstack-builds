@@ -15,10 +15,10 @@ import unittest
 CLI = Path(__file__).resolve().parents[1] / "tools/workshop-release"
 LINUX = {
     "x86_64": dict(name="linux-x64", system="Ubuntu 26.04 x86-64", arch="x64",
-                   runtime="d9a598a3bc9a8cf68db4451449950dce7e141235544f8b983c97fa4454fd9ee0",
+                   runtime="pending-rebuild-after-36",
                    source="ca5b23bd9844e17d53701819240da68260b383f340684cb3930f3a63c3cad6f2"),
     "aarch64": dict(name="linux-arm64", system="Ubuntu 26.04 ARM64", arch="arm64",
-                    runtime="e0c75313a5e07bc25b7e3b766bd6c5eea3e313ddcf65d9e25e2e4b0da818121f",
+                    runtime="pending-rebuild-after-36",
                     source="74a34e0bd253fb66195170c69ee153510b9efd0db2cc015eeaa4cc08b63430b8"),
 }
 
@@ -54,7 +54,7 @@ class WorkshopRelease(unittest.TestCase):
             self.assertEqual(report["builds"], revision)
             self.assertEqual(report["tag"], "workshop-macos-arm64-" + revision[:9])
             for name, digest in {
-                "pstack-workshop-darwin-arm64.tar.gz": "21f8f75ea717dbef13c73d1b3346ad46b6395e3c58c76428bd68dee712eae1d4",
+                "pstack-workshop-darwin-arm64.tar.gz": "pending-rebuild-after-36",
                 "workshop-source-f1929ced.tar.gz": "a7655edcfa229075e672ffd19571f47054c66646a9037970832e6f8f6cad1114",
             }.items():
                 asset = output / name
