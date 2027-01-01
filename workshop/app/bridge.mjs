@@ -291,6 +291,7 @@ function renderPresence(state) {`,
   postToFrame({type:'workshop-update',snapshot});
   if(snapshot.streaming)return;
   const sources=await fetchMermaidSources();
+  if(snapshot.sequence!==workshopSeq)return;
   for(const [index,record] of whiteboards){
     const source=sources.find(s=>s.index===index);
     if(!source||source.hash===record.sourceHash)continue;

@@ -1154,11 +1154,10 @@
 -    document.title = title ? title + " · Lavish" : loadTimeTitle;
 +    document.title = title || loadTimeTitle;
    }
-@@ -4388,2 +4174,72 @@
+@@ -4388,2 +4174,71 @@
    }
 +  if (msg.type === "workshop-tab" && event.ports[0] && !ended) {
 +    workshopWorkspace = msg.workspace;
-+    workshopReady.resolve();
 +    readyFrame = undefined;
 +    canvasContext = undefined;
 +    const port = event.ports[0],
@@ -1227,7 +1226,7 @@
 +    return;
 +  }
    const messageSequence = ++artifactMessageSequence;
-@@ -4432,4 +4288,23 @@
+@@ -4432,4 +4287,24 @@
    }
 +  if (msg.type === "alignment-focus") {
 +    try {
@@ -1246,6 +1245,7 @@
 +    if (readyFrame !== messageToken) {
 +      readyFrame = messageToken;
 +      if (latestSnapshot) postToFrame({ type: "workshop-update", snapshot: latestSnapshot });
++      workshopReady.resolve();
 +    }
 +  }
    if (msg.type === "lavish:queuePrompt") {
