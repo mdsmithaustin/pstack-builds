@@ -27,7 +27,7 @@ function openWorkshopTab(t, chrome, workspace) {
     handler({
       source: chrome.element("artifact").contentWindow,
       ports: [port2],
-      data: { type: "workshop-tab", workspace },
+      data: { type: "workshop-tab", workspace, artifact_load_token: chrome.artifactLoadToken() },
     });
 }
 
@@ -450,30 +450,69 @@ test("Workshop chrome holds a snapshot read until the canvas is ready", async (t
 });
 
 test("Workshop chrome holds a snapshot read while the canvas reloads", async (t) => {
-  let sequence = 1;
-  const chrome = await createReadyChrome(t, {
-    fetchImpl: async (url) => url.endsWith("/snapshot.json")
-      ? { ok: true, json: async () => ({ workspace: "own", sequence }) }
-      : whiteboardFetch(url),
-  });
-  const reload = chrome.eventSource().listeners.get("reload");
-  const updates = () => chrome.postedToFrame.filter((m) => m.type === "workshop-update").map((m) => m.snapshot.sequence);
-  reload();
-  await flushPromises();
-  assert.deepEqual(updates(), [1]);
-  chrome.postedToFrame.length = 0;
-  openWorkshopTab(t, chrome, "own");
-  sequence = 2;
-  reload();
-  await flushPromises();
-  assert.deepEqual(updates(), []);
-  // The waiting read carries over when the canvas reloads again.
-  openWorkshopTab(t, chrome, "own");
-  await flushPromises();
-  assert.deepEqual(updates(), []);
-  chrome.sendFrameMessage({ type: "alignment-focus", focus: "{}" });
-  await flushPromises();
-  assert.deepEqual(updates(), [1, 2]);
+  for (const artifactSrc of ["/artifact/abc/index.html", ""]) {
+    let sequence = 1;
+    const beginLoadResponses = [];
+    const chrome = await createChromeHarness({
+      artifactSrc,
+      beginLoadResponses,
+      fetchImpl: async (url) => url.endsWith("/snapshot.json")
+        ? { ok: true, json: async () => ({ workspace: "own", sequence }) }
+        : whiteboardFetch(url),
+    });
+    await flushPromises();
+    const refresh = async () => {
+      chrome.eventSource().listeners.get("reload")();
+      await flushPromises();
+    };
+    const reloadCanvas = async () => {
+      chrome.element("reloadArtifact").click();
+      await flushPromises();
+    };
+    const open = async () => {
+      openWorkshopTab(t, chrome, "own");
+      await flushPromises();
+    };
+    const focus = async () => {
+      chrome.sendFrameMessage({ type: "alignment-focus", focus: "{}", artifact_load_token: chrome.artifactLoadToken() });
+      await flushPromises();
+    };
+    const updates = () => chrome.postedToFrame.filter((m) => m.type === "workshop-update").map((m) => m.snapshot.sequence);
+    await open();
+    await focus();
+    await refresh();
+    assert.deepEqual(updates(), [1]);
+
+    chrome.postedToFrame.length = 0;
+    await reloadCanvas();
+    sequence = 2;
+    await refresh();
+    assert.deepEqual(updates(), []);
+    // The waiting read carries over when the canvas reloads again.
+    await reloadCanvas();
+    await open();
+    assert.deepEqual(updates(), []);
+    await focus();
+    assert.deepEqual(updates(), [1, 2]);
+
+    // A frame that reloads itself reports again without a new load.
+    chrome.postedToFrame.length = 0;
+    await open();
+    sequence = 3;
+    await refresh();
+    assert.deepEqual(updates(), []);
+    await focus();
+    assert.deepEqual(updates(), [2, 3]);
+
+    if (!artifactSrc) continue;
+    chrome.postedToFrame.length = 0;
+    beginLoadResponses.push({ ok: false, status: 409, json: async () => ({ status: "superseded" }) });
+    await reloadCanvas();
+    assert.equal(chrome.element("handoffBanner").hidden, false);
+    sequence = 4;
+    await refresh();
+    assert.deepEqual(updates(), [4]);
+  }
 });
 
 for (const [name, unrelated] of [["from another", { workspace: "other" }], ["without a", {}]]) {
