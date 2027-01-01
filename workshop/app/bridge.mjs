@@ -136,6 +136,11 @@ export function editor(dir) {
         '    if (liveEventFailures && !ended) events.get("reload")();\n    eventReconnectDelayMs = 500;',
       )
       replace('  noteAgentReply(entry.text);', '  noteAgentReply(entry.text);\n  if (!ended) events.get("reload")();')
+      for (const load of [
+        '    const currentSrc = frame.src || "about:blank";',
+        '  frame.src = artifactFrameSrcForLoad({ revision, token });',
+      ])
+        replace(load, '  resetWorkshopReady();\n' + load)
       replace('"lavish-axi:panel-collapsed"', '"workshop:panel-collapsed"')
       // Check the local listener only across gaps in the editor's long poll.
       replace(
@@ -171,10 +176,7 @@ function renderPresence(state) {`,
         message,
         `  if(msg.type==="workshop-tab" && event.ports[0] && !ended) {
         workshopWorkspace=msg.workspace;
-        canvasReady=false;
-        const previousReady=workshopReady;
-        workshopReady=Promise.withResolvers();
-        previousReady.resolve(workshopReady.promise);
+        resetWorkshopReady();
         const port=event.ports[0], slot="workshop:unsaved:"+key;
         port.onmessage=({data:{id,value}})=>{
           if(ended || artifactLoadToken!==messageToken)return port.close();
@@ -292,7 +294,13 @@ function renderPresence(state) {`,
   patch(
     'chrome-client.js',
     reload,
-    `async function refreshWorkshop(){
+    `function resetWorkshopReady(){
+  canvasReady=false;
+  const previousReady=workshopReady;
+  workshopReady=Promise.withResolvers();
+  previousReady.resolve(workshopReady.promise);
+}
+async function refreshWorkshop(){
   const response=await fetch('/artifact/'+encodeURIComponent(key)+'/snapshot.json',{cache:'no-store'});
   if(!response.ok)throw Error('Could not read workshop revision');
   const snapshot=await response.json();

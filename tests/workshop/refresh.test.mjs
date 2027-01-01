@@ -56,13 +56,16 @@ async function review(t) {
       }, { times: 1 })
       return () => assert.ok(answered, 'The page never requested the snapshot')
     },
-    // Every snapshot the editor hands to the canvas, in order.
+    // Every snapshot the editor hands to the canvas, in order, and whether the canvas had rendered.
     async deliveries() {
       const artifact = await (await page.locator('#artifact').elementHandle()).contentFrame()
       await artifact.evaluate(() => {
         window.delivered = []
         window.addEventListener('message', ({ data }) => {
-          if (data?.type === 'workshop-update') window.delivered.push(data.snapshot)
+          if (data?.type === 'workshop-update') {
+            const rendered = document.getElementById('app').childElementCount > 0
+            window.delivered.push({ ...data.snapshot, rendered })
+          }
         })
       })
       return () => artifact.evaluate(() => window.delivered)
@@ -231,13 +234,22 @@ test('a revision saved while the canvas loads or reloads is not lost', async t =
     }, { times: 1 })
     const loading = start()
     await blocked
+    const delivered = await view.deliveries()
     const response = page.waitForResponse('**/snapshot.json')
     await view.revise(action)
     await response
     release.resolve()
     await loading
     await view.shows(action, previous)
+    assert.deepEqual([...new Set((await delivered()).map(s => s.rendered))], [true])
   }
   await reviseDuring(view.load, 'Reconnect', 'Retry')
-  await reviseDuring(() => page.locator('#reloadArtifact').evaluate(button => button.click()), 'Recover', 'Reconnect')
+  const reload = () => page.locator('#reloadArtifact').evaluate(button => button.click())
+  await reviseDuring(reload, 'Recover', 'Reconnect')
+  // A refused reload keeps the canvas on screen, which must still receive revisions.
+  await page.route('**/artifact-loads/begin', route => route.fulfill({ status: 409, json: { status: 'superseded' } }), { times: 1 })
+  await reload()
+  await page.locator('#handoffBanner').waitFor()
+  await view.revise('Resend')
+  await view.shows('Resend', 'Recover')
 })
