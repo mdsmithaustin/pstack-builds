@@ -219,20 +219,25 @@ test('an older diagram read that finishes late does not replace a newer one', as
   assert.deepEqual(await received(2), [['Reconnect'], ['Recover']])
 })
 
-test('a revision saved while the canvas loads is not lost', async t => {
+test('a revision saved while the canvas loads or reloads is not lost', async t => {
   const view = await review(t)
-  const release = Promise.withResolvers()
-  const blocked = view.page.waitForRequest('**/app.js*')
-  await view.page.route('**/app.js*', async route => {
-    await release.promise
-    await route.continue()
-  })
-  const loading = view.load()
-  await blocked
-  const response = view.page.waitForResponse('**/snapshot.json')
-  await view.revise('Reconnect')
-  await response
-  release.resolve()
-  await loading
-  await view.shows('Reconnect', 'Retry')
+  const { page } = view
+  const reviseDuring = async (start, action, previous) => {
+    const release = Promise.withResolvers()
+    const blocked = page.waitForRequest('**/app.js*')
+    await page.route('**/app.js*', async route => {
+      await release.promise
+      await route.continue()
+    }, { times: 1 })
+    const loading = start()
+    await blocked
+    const response = page.waitForResponse('**/snapshot.json')
+    await view.revise(action)
+    await response
+    release.resolve()
+    await loading
+    await view.shows(action, previous)
+  }
+  await reviseDuring(view.load, 'Reconnect', 'Retry')
+  await reviseDuring(() => page.locator('#reloadArtifact').evaluate(button => button.click()), 'Recover', 'Reconnect')
 })
