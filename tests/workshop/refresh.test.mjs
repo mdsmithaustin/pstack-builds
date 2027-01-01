@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { chromium } from 'playwright'
 
@@ -207,7 +208,7 @@ test('an older diagram read that finishes late does not replace a newer one', as
   }, { times: 1 })
   view.dropped = ['reload']
   await view.revise('Resend')
-  await started.promise
+  await Promise.race([started.promise, delay(6500).then(() => assert.fail('The reply never requested the diagrams'))])
   await view.revise('Reconnect')
   assert.deepEqual(await received(1), [['Reconnect']])
   const late = view.page.waitForResponse('**/mermaid-sources')

@@ -20,7 +20,26 @@ test("Workshop chrome sends only B and keeps A queued", async () => {
   assert.deepEqual(chrome.queued().map((pin) => pin.prompt), ["A"]);
 });
 
-test("Workshop chrome retries a failed diagram read and ignores late revisions", async () => {
+function openWorkshopTab(t, chrome, workspace) {
+  const { port1, port2 } = new MessageChannel();
+  t.after(() => port1.close());
+  for (const handler of chrome.messageHandlers())
+    handler({
+      source: chrome.element("artifact").contentWindow,
+      ports: [port2],
+      data: { type: "workshop-tab", workspace },
+    });
+}
+
+// Open the client with a canvas that has reported its workspace and is ready.
+async function createReadyChrome(t, options) {
+  const chrome = await createChromeHarness(options);
+  openWorkshopTab(t, chrome, "own");
+  chrome.sendFrameMessage({ type: "alignment-focus", focus: "{}" });
+  return chrome;
+}
+
+test("Workshop chrome retries a failed diagram read and ignores late revisions", async (t) => {
   let sequence = 0;
   const late = Promise.withResolvers();
   const diagram = (hash) => ({
@@ -28,9 +47,9 @@ test("Workshop chrome retries a failed diagram read and ignores late revisions",
     json: async () => ({ sources: [{ index: 0, source: "flowchart TD; A-->" + hash, hash }] }),
   });
   const reads = [{ ok: false }, diagram("B"), late.promise, diagram("D")];
-  const chrome = await createChromeHarness({
+  const chrome = await createReadyChrome(t, {
     fetchImpl: async (url) => {
-      if (url.endsWith("/snapshot.json")) return { ok: true, json: async () => ({ sequence }) };
+      if (url.endsWith("/snapshot.json")) return { ok: true, json: async () => ({ workspace: "own", sequence }) };
       if (sequence && url.endsWith("/mermaid-sources")) return reads.shift();
       return whiteboardFetch(url);
     },
@@ -82,12 +101,12 @@ test("Workshop chrome retries a failed diagram read and ignores late revisions",
 });
 
 for (const [outcome, error] of [["accepted", ""], ["refused", "Revision changed"]]) {
-  test(`Workshop chrome retries diagrams without changing the ${outcome} write receipt`, async () => {
+  test(`Workshop chrome retries diagrams without changing the ${outcome} write receipt`, async (t) => {
     const snapshot = Promise.withResolvers();
     const diagram = Promise.withResolvers();
     let writes = 0;
     let reads = 0;
-    const chrome = await createChromeHarness({
+    const chrome = await createReadyChrome(t, {
       fetchImpl: async (url) => {
         if (url.endsWith("/brief")) {
           writes++;
@@ -106,7 +125,7 @@ for (const [outcome, error] of [["accepted", ""], ["refused", "Revision changed"
     chrome.sendFrameMessage({ type: "workshop-write", id: "save-1", request: { action: "save" } });
     await flushPromises();
     assert.deepEqual(receipts(), error ? [["save-1", error]] : []);
-    snapshot.resolve({ ok: true, json: async () => ({ sequence: 1, key: "current" }) });
+    snapshot.resolve({ ok: true, json: async () => ({ workspace: "own", sequence: 1, key: "current" }) });
     await flushPromises();
     const messages = chrome.postedToFrame
       .filter((m) => m.type === "workshop-update" || m.type === "workshop-saved")
@@ -123,12 +142,12 @@ for (const [outcome, error] of [["accepted", ""], ["refused", "Revision changed"
   });
 }
 
-test("Workshop chrome reports only unresolved snapshot failures", async () => {
+test("Workshop chrome reports only unresolved snapshot failures", async (t) => {
   for (const caller of ["reload", "refused", "accepted"]) {
     for (const delivered of caller === "accepted" ? [3, 2, 1, 0] : [3, 0]) {
       const retry = Promise.withResolvers();
-      const snapshots = [{ ok: false }, retry.promise, { ok: true, json: async () => ({ sequence: delivered }) }];
-      const chrome = await createChromeHarness({
+      const snapshots = [{ ok: false }, retry.promise, { ok: true, json: async () => ({ workspace: "own", sequence: delivered }) }];
+      const chrome = await createReadyChrome(t, {
         fetchImpl: async (url) => {
           if (url.endsWith("/snapshot.json")) return snapshots.shift();
           if (url.endsWith("/brief")) {
@@ -163,12 +182,12 @@ test("Workshop chrome reports only unresolved snapshot failures", async () => {
   }
 });
 
-test("Workshop chrome waits for the committed revision before acknowledging a write", async () => {
+test("Workshop chrome waits for the committed revision before acknowledging a write", async (t) => {
   const snapshots = [1, 2];
-  const chrome = await createChromeHarness({
+  const chrome = await createReadyChrome(t, {
     fetchImpl: async (url) => {
       if (url.endsWith("/brief")) return { ok: true, json: async () => ({ sequence: 2 }) };
-      if (url.endsWith("/snapshot.json")) return { ok: true, json: async () => ({ sequence: snapshots.shift() }) };
+      if (url.endsWith("/snapshot.json")) return { ok: true, json: async () => ({ workspace: "own", sequence: snapshots.shift() }) };
       return whiteboardFetch(url);
     },
   });
@@ -182,12 +201,12 @@ test("Workshop chrome waits for the committed revision before acknowledging a wr
   assert.equal(messages[1].error, "");
 });
 
-test("Workshop chrome warns when only an older snapshot request succeeds", async () => {
+test("Workshop chrome warns when only an older snapshot request succeeds", async (t) => {
   for (const caller of ["reload", "refused"]) {
     const older = Promise.withResolvers();
     const latest = Promise.withResolvers();
-    const snapshots = [{ ok: true, json: async () => ({ sequence: 1 }) }, older.promise, latest.promise, { ok: false }];
-    const chrome = await createChromeHarness({
+    const snapshots = [{ ok: true, json: async () => ({ workspace: "own", sequence: 1 }) }, older.promise, latest.promise, { ok: false }];
+    const chrome = await createReadyChrome(t, {
       fetchImpl: async (url) => {
         if (url.endsWith("/brief")) return { ok: false, json: async () => ({ error: "Conflict" }) };
         if (url.endsWith("/snapshot.json")) return snapshots.shift();
@@ -201,7 +220,7 @@ test("Workshop chrome warns when only an older snapshot request succeeds", async
     if (caller === "reload") reload();
     else chrome.sendFrameMessage({ type: "workshop-write", id: "save-3", request: { action: "save" } });
     await flushPromises();
-    older.resolve({ ok: true, json: async () => ({ sequence: 2 }) });
+    older.resolve({ ok: true, json: async () => ({ workspace: "own", sequence: 2 }) });
     await flushPromises();
     const updates = chrome.postedToFrame.filter((m) => m.type === "workshop-update");
     assert.deepEqual(updates.map((m) => m.snapshot.sequence), [1, 2]);
@@ -216,16 +235,16 @@ test("Workshop chrome warns when only an older snapshot request succeeds", async
   }
 });
 
-test("Workshop chrome credits a retry started after another refresh began", async () => {
+test("Workshop chrome credits a retry started after another refresh began", async (t) => {
   for (const caller of ["reload", "refused"]) {
     const latestRetry = Promise.withResolvers();
     const snapshots = [
       { ok: false },
       { ok: false },
-      { ok: true, json: async () => ({ sequence: 3 }) },
+      { ok: true, json: async () => ({ workspace: "own", sequence: 3 }) },
       latestRetry.promise,
     ];
-    const chrome = await createChromeHarness({
+    const chrome = await createReadyChrome(t, {
       fetchImpl: async (url) => {
         if (url.endsWith("/snapshot.json")) return snapshots.shift();
         if (url.endsWith("/brief")) return { ok: false, json: async () => ({ error: "Conflict" }) };
@@ -249,26 +268,31 @@ test("Workshop chrome credits a retry started after another refresh began", asyn
   }
 });
 
-test("Workshop chrome replays the newest startup revision when the canvas is ready", async () => {
+test("Workshop chrome replays the newest startup revision when the canvas is ready", async (t) => {
   let sequence = 0;
   const chrome = await createChromeHarness({
     fetchImpl: async (url) => url.endsWith("/snapshot.json")
-      ? { ok: true, json: async () => ({ sequence: ++sequence }) }
+      ? { ok: true, json: async () => ({ workspace: "own", sequence: ++sequence }) }
       : whiteboardFetch(url),
   });
   const reload = chrome.eventSource().listeners.get("reload");
+  const updates = () => chrome.postedToFrame.filter((m) => m.type === "workshop-update").map((m) => m.snapshot.sequence);
   reload();
-  await flushPromises();
   reload();
-  await flushPromises();
-  chrome.postedToFrame.length = 0;
+  openWorkshopTab(t, chrome, "own");
   const ready = { type: "alignment-focus", focus: "{}" };
   chrome.sendFrameMessage({ ...ready, artifact_load_token: "previous" });
-  assert.equal(chrome.postedToFrame.length, 0);
+  await flushPromises();
+  assert.deepEqual(updates(), []);
+  chrome.sendFrameMessage(ready);
+  await flushPromises();
+  assert.equal(updates().at(-1), 2);
+  // A reloaded canvas starts without the revision its tab already accepted.
+  chrome.postedToFrame.length = 0;
+  openWorkshopTab(t, chrome, "own");
   chrome.sendFrameMessage(ready);
   chrome.sendFrameMessage(ready);
-  const updates = chrome.postedToFrame.filter((m) => m.type === "workshop-update");
-  assert.deepEqual(updates.map((m) => m.snapshot.sequence), [2]);
+  assert.deepEqual(updates(), [2]);
 });
 
 test("Workshop chrome retains feedback and reports invalid canvas context until retry", async () => {
@@ -313,15 +337,15 @@ test("Workshop chrome notices a listener that starts after the first check", asy
   assert.equal(chrome.element("presenceBanner").hidden, true);
 });
 
-test("Workshop chrome clears each refresh warning only after its own recovery", async () => {
+test("Workshop chrome clears each refresh warning only after its own recovery", async (t) => {
   for (const revision of [1, 2]) {
     let sequence = 1;
     let available = true;
     const late = Promise.withResolvers();
     const diagrams = [{ ok: false }, { ok: false }, late.promise];
-    const chrome = await createChromeHarness({
+    const chrome = await createReadyChrome(t, {
       fetchImpl: async (url) => {
-        if (url.endsWith("/snapshot.json")) return { ok: available, json: async () => ({ sequence }) };
+        if (url.endsWith("/snapshot.json")) return { ok: available, json: async () => ({ workspace: "own", sequence }) };
         if (url.endsWith("/mermaid-sources") && diagrams.length) return diagrams.shift();
         return whiteboardFetch(url);
       },
@@ -359,10 +383,10 @@ test("Workshop chrome clears each refresh warning only after its own recovery", 
   }
 });
 
-test("Workshop chrome clears a snapshot warning after an overlapping retry succeeds", async () => {
+test("Workshop chrome clears a snapshot warning after an overlapping retry succeeds", async (t) => {
   const late = Promise.withResolvers();
   const snapshots = [{ ok: false }, { ok: false }, late.promise, { ok: false }];
-  const chrome = await createChromeHarness({
+  const chrome = await createReadyChrome(t, {
     fetchImpl: async (url) => url.endsWith("/snapshot.json") ? snapshots.shift() : whiteboardFetch(url),
   });
   const reload = chrome.eventSource().listeners.get("reload");
@@ -372,16 +396,16 @@ test("Workshop chrome clears a snapshot warning after an overlapping retry succe
   chrome.runTimers(800);
   await flushPromises();
   assert.equal(chrome.element("outdatedBanner").hidden, false);
-  late.resolve({ ok: true, json: async () => ({ sequence: 1 }) });
+  late.resolve({ ok: true, json: async () => ({ workspace: "own", sequence: 1 }) });
   await flushPromises();
   assert.equal(chrome.element("outdatedBanner").hidden, true);
 });
 
-test("Workshop chrome refreshes after a reconnect and on a reply", async () => {
+test("Workshop chrome refreshes after a reconnect and on a reply", async (t) => {
   let sequence = 0;
-  const chrome = await createChromeHarness({
+  const chrome = await createReadyChrome(t, {
     fetchImpl: async (url) => url.endsWith("/snapshot.json")
-      ? { ok: true, json: async () => ({ sequence: ++sequence }) }
+      ? { ok: true, json: async () => ({ workspace: "own", sequence: ++sequence }) }
       : whiteboardFetch(url),
   });
   const updates = () => chrome.postedToFrame.filter((m) => m.type === "workshop-update").map((m) => m.snapshot.sequence);
@@ -399,17 +423,6 @@ test("Workshop chrome refreshes after a reconnect and on a reply", async () => {
   await flushPromises();
   assert.deepEqual(updates(), [1, 2]);
 });
-
-function openWorkshopTab(t, chrome, workspace) {
-  const { port1, port2 } = new MessageChannel();
-  t.after(() => port1.close());
-  for (const handler of chrome.messageHandlers())
-    handler({
-      source: chrome.element("artifact").contentWindow,
-      ports: [port2],
-      data: { type: "workshop-tab", workspace },
-    });
-}
 
 test("Workshop chrome holds a snapshot read until the canvas is ready", async (t) => {
   const chrome = await createChromeHarness({
@@ -436,21 +449,23 @@ test("Workshop chrome holds a snapshot read until the canvas is ready", async (t
   assert.deepEqual(messages(), [1, ["save-1", ""]]);
 });
 
-test("Workshop chrome ignores a snapshot from another workspace", async (t) => {
-  const snapshots = [{ workspace: "other", sequence: 1000 }, { workspace: "own", sequence: 1 }];
-  const chrome = await createChromeHarness({
-    fetchImpl: async (url) => url.endsWith("/snapshot.json")
-      ? { ok: true, json: async () => snapshots.shift() }
-      : whiteboardFetch(url),
+for (const [name, unrelated] of [["from another", { workspace: "other" }], ["without a", {}]]) {
+  test(`Workshop chrome ignores a snapshot ${name} workspace`, async (t) => {
+    const snapshots = [{ ...unrelated, sequence: 1000 }, { workspace: "own", sequence: 1 }];
+    const chrome = await createChromeHarness({
+      fetchImpl: async (url) => url.endsWith("/snapshot.json")
+        ? { ok: true, json: async () => snapshots.shift() }
+        : whiteboardFetch(url),
+    });
+    const updates = () => chrome.postedToFrame.filter((m) => m.type === "workshop-update").map((m) => m.snapshot.workspace);
+    chrome.eventSource().listeners.get("reload")();
+    await flushPromises();
+    openWorkshopTab(t, chrome, "own");
+    chrome.sendFrameMessage({ type: "alignment-focus", focus: "{}" });
+    await flushPromises();
+    assert.deepEqual(updates(), []);
+    chrome.runTimers(800);
+    await flushPromises();
+    assert.deepEqual(updates(), ["own"]);
   });
-  const updates = () => chrome.postedToFrame.filter((m) => m.type === "workshop-update").map((m) => m.snapshot.workspace);
-  chrome.eventSource().listeners.get("reload")();
-  await flushPromises();
-  openWorkshopTab(t, chrome, "own");
-  chrome.sendFrameMessage({ type: "alignment-focus", focus: "{}" });
-  await flushPromises();
-  assert.deepEqual(updates(), []);
-  chrome.runTimers(800);
-  await flushPromises();
-  assert.deepEqual(updates(), ["own"]);
-});
+}
