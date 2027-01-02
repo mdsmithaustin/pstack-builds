@@ -503,16 +503,31 @@ index 4f820113..1a85bace 100644
  	root := t.TempDir()
  	local := filepath.Join(root, "operator")
 diff --git a/internal/cli/axi_render.go b/internal/cli/axi_render.go
-index 231d6bee..2c54d299 100644
+index 231d6bee..475c1d01 100644
 --- a/internal/cli/axi_render.go
 +++ b/internal/cli/axi_render.go
-@@ -671,13 +671,21 @@ func gateFields(gate stepView) []toon.Field {
+@@ -4,6 +4,7 @@ import (
+ 	"fmt"
+ 	"log/slog"
+ 	"reflect"
++	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -671,13 +672,28 @@ func gateFields(gate stepView) []toon.Field {
  	return gateFieldsForRun(gate, "")
  }
  
++// approveCommand asks for a reason when approval may record a Test exception.
++// Only the daemon verifies a failed command, so its finding stands in here.
 +func approveCommand(gate stepView, runID string) string {
 +	command := "no-mistakes axi respond" + runFlag(runID) + " --action approve"
-+	if pipeline.ApprovalIsTestException(types.StepName(gate.Name), gate.FindingsJSON, "") {
++	findings, _ := types.ParseFindingsJSON(gate.FindingsJSON)
++	override := ""
++	if slices.ContainsFunc(findings.Items, func(item types.Finding) bool { return item.Category == types.FindingCategoryTestCommand }) {
++		override = types.FindingCategoryTestCommand
++	}
++	if pipeline.ApprovalIsTestException(types.StepName(gate.Name), gate.FindingsJSON, override) {
 +		command += ` --reason "<the operator's reason>"`
 +	}
 +	return command
@@ -841,10 +856,10 @@ index 00000000..13a0f9dc
 +}
 diff --git a/internal/cli/pstack_test_exception_test.go b/internal/cli/pstack_test_exception_test.go
 new file mode 100644
-index 00000000..0cefc00d
+index 00000000..0911120b
 --- /dev/null
 +++ b/internal/cli/pstack_test_exception_test.go
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,336 @@
 +package cli
 +
 +import (
@@ -1087,14 +1102,15 @@ index 00000000..0cefc00d
 +}
 +
 +func TestPstackOrdinaryTestApprovalNeedsNoReason(t *testing.T) {
-+	for name, findings := range map[string]string{
-+		"no surface": `{"findings":[{"id":"test-1","severity":"warning","action":"ask-user","description":"no surface"}],"verdict":"no-surface"}`,
-+		"no verdict": `{"findings":[{"id":"test-1","severity":"warning","action":"ask-user","description":"check this"}]}`,
-+		"no finding": "",
++	for name, tc := range map[string]struct{ findings, help string }{
++		"no surface":                     {`{"findings":[{"id":"test-1","severity":"warning","action":"ask-user","description":"no surface"}],"verdict":"no-surface"}`, ""},
++		"no verdict":                     {`{"findings":[{"id":"test-1","severity":"warning","action":"ask-user","description":"check this"}]}`, ""},
++		"no finding":                     {"", ""},
++		"passed command, agent category": {`{"findings":[{"id":"test-1","severity":"warning","action":"ask-user","category":"test-command","description":"no surface"}],"verdict":"no-surface"}`, reasonFlag},
 +	} {
 +		t.Run(name, func(t *testing.T) {
-+			f := parkTest(t, findings, 0)
-+			f.requireApprovalHelp("")
++			f := parkTest(t, tc.findings, 0)
++			f.requireApprovalHelp(tc.help)
 +			if out, err := f.respond("--action", "approve"); err != nil {
 +				t.Fatalf("approve: %v\n%s", err, out)
 +			}
@@ -2103,7 +2119,7 @@ index 444e8a6a..963bec39 100644
  func WithRoot(root string) *Paths {
  	return &Paths{root: root}
 diff --git a/internal/pipeline/executor.go b/internal/pipeline/executor.go
-index 2a07087c..bd2037f2 100644
+index 2a07087c..4d3553ad 100644
 --- a/internal/pipeline/executor.go
 +++ b/internal/pipeline/executor.go
 @@ -139,6 +139,7 @@ type Executor struct {
@@ -2128,31 +2144,24 @@ index 2a07087c..bd2037f2 100644
  	dispositions := RespondDispositions{}
  	if action == types.ActionFix {
  		// Validate against the parked gate while the mutex still holds it: the
-@@ -597,6 +605,23 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
+@@ -597,6 +605,16 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
  	return dispositions, nil
  }
  
-+// ApprovalIsTestException reports whether approving step on these findings
-+// records a Test exception. A client has no override to pass, so the
-+// failed-command finding counts on its own.
++// ApprovalIsTestException reports whether approving step with these findings
++// and this verified override records a Test exception.
 +func ApprovalIsTestException(step types.StepName, findingsJSON, override string) bool {
-+	if step != types.StepTest {
-+		return false
-+	}
 +	record := db.StepResult{StepName: step, Status: types.StepStatusCompleted, OverrideReason: &override, ApprovalReason: new(string)}
 +	if findingsJSON != "" {
 +		record.FindingsJSON = &findingsJSON
 +	}
-+	findings, _ := types.ParseFindingsJSON(findingsJSON)
-+	return record.TestOverrideReason() != "" || slices.ContainsFunc(findings.Items, func(item types.Finding) bool {
-+		return item.Category == types.FindingCategoryTestCommand
-+	})
++	return record.TestOverrideReason() != ""
 +}
 +
  // roundsForFixValidation loads this step's earlier rounds for a fix response's
  // validation. It fails closed for the same reason splitFixResponse refuses an
  // unreadable gate payload: a response validated without the earlier decisions
-@@ -1089,6 +1114,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
+@@ -1089,6 +1107,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
  	e.waitingRedispatched = false
  	e.waitingFindings = gate.findings
  	e.waitingStepResultID = gate.stepResult.ID
@@ -2160,7 +2169,7 @@ index 2a07087c..bd2037f2 100644
  	e.waitingRoundID = gate.lastRoundID
  	e.mu.Unlock()
  	e.emitStepEventWithFindingsAndError(
-@@ -2169,6 +2195,7 @@ rounds:
+@@ -2169,6 +2188,7 @@ rounds:
  			e.waitingRedispatched = redispatched
  			e.waitingFindings = effectiveFindings
  			e.waitingStepResultID = sr.ID
