@@ -413,8 +413,41 @@ index 00000000..d24f7da9
 +	}
 +	return nil
 +}
+diff --git a/internal/cli/axi.go b/internal/cli/axi.go
+index 31b59476..edefb581 100644
+--- a/internal/cli/axi.go
++++ b/internal/cli/axi.go
+@@ -217,7 +217,7 @@ func runAxiHome(cmd *cobra.Command) error {
+ 		}
+ 	}
+ 
+-	gated := false
++	approve := ""
+ 	gatedOnAnswers := false
+ 	gatedOnCoverage := false
+ 	hasBranchSync := false
+@@ -231,7 +231,7 @@ func runAxiHome(cmd *cobra.Command) error {
+ 			hasBranchSync = true
+ 		}
+ 		if gate, ok := rv.awaitingStep(); ok {
+-			gated = true
++			approve = approveCommand(gate, "")
+ 			gatedOnAnswers = pipeline.HasUnansweredReviewQuestion(gate.FindingsJSON)
+ 			gatedOnCoverage = pipeline.CanContinueReviewCoverage(types.StepName(gate.Name), gate.FindingsJSON)
+ 			fields = append(fields, gateFields(gate)...)
+@@ -265,8 +265,8 @@ func runAxiHome(cmd *cobra.Command) error {
+ 		help = append(help, "Run `no-mistakes axi answer --question <id> --answer \"<one of its options>\"` for each question in the gate; the reviewer resumes when none are open, and the answer that closes the last one follows the run to its next gate or outcome")
+ 	case gatedOnCoverage:
+ 		help = append(help, "Run `no-mistakes axi respond --action complete-coverage` to review only the remaining paths using stored coverage")
+-	case gated:
+-		help = append(help, "Run `no-mistakes axi respond --action approve` to clear the current gate")
++	case approve != "":
++		help = append(help, "Run `"+approve+"` to clear the current gate")
+ 	default:
+ 		help = append(help, "Run `no-mistakes axi status` to inspect the active run")
+ 	}
 diff --git a/internal/cli/axi_drive.go b/internal/cli/axi_drive.go
-index 2709cbde..bf18897e 100644
+index 2709cbde..c052529b 100644
 --- a/internal/cli/axi_drive.go
 +++ b/internal/cli/axi_drive.go
 @@ -300,6 +300,7 @@ func newAxiRunCmd() *cobra.Command {
@@ -435,6 +468,27 @@ index 2709cbde..bf18897e 100644
  	if err := profile.ValidateRequest(); err != nil {
  		return emitError(cmd, 2, err.Error())
  	}
+@@ -1447,6 +1451,11 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
+ 				ignoreIDs = slices.DeleteFunc(ignoreIDs, func(id string) bool { return slices.Contains(result.DeclinedEarlierFix, id) })
+ 				result, err = sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes)
+ 			}
++			var refusal *respondRefusalError
++			if action == types.ActionApprove && gate.Name == string(types.StepTest) && errors.As(err, &refusal) {
++				fmt.Fprintf(progress, "%s: %s; --yes leaves this gate awaiting a response. %s\n", gate.Name, refusal.refusal, refusal.help)
++				return run, false, nil
++			}
+ 			if err != nil {
+ 				return nil, false, fmt.Errorf("auto-resolve %s: %w", gate.Name, err)
+ 			}
+@@ -1913,7 +1922,7 @@ func newAxiRespondCmd() *cobra.Command {
+ 	cmd.Flags().StringVar(&ignore, "ignore", "", "comma-separated finding IDs to decline (with --action fix); every finding the gate shows must be in --findings or --ignore unless an earlier round of this step already decided it, and a finding that round chose to fix cannot be declined")
+ 	cmd.Flags().StringVar(&instructions, "instructions", "", "guidance applied to selected findings; '-' reads stdin (exclusive with --instructions-file)")
+ 	cmd.Flags().StringVar(&instructionsFile, "instructions-file", "", "read fix guidance from a file (exclusive with --instructions)")
+-	cmd.Flags().StringVar(&reason, "reason", "", "reason preserved with a Test approval exception (--step test --action approve), and required with --action abort")
++	cmd.Flags().StringVar(&reason, "reason", "", "operator's reason, required to approve a Test exception (--step test --action approve) and with --action abort")
+ 	cmd.Flags().StringVar(&addFinding, "add-finding", "", "JSON finding object to add and fix; '-' reads stdin (exclusive with --add-finding-file)")
+ 	cmd.Flags().StringVar(&addFindingFile, "add-finding-file", "", "read JSON finding object from a file (exclusive with --add-finding)")
+ 	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve subsequent eligible gates until a decision point or outcome; protected-path and Test unvalidated-work refusals require an explicit response, and an open review question requires `axi answer`")
 diff --git a/internal/cli/axi_omit_intent_test.go b/internal/cli/axi_omit_intent_test.go
 index 4f820113..1a85bace 100644
 --- a/internal/cli/axi_omit_intent_test.go
@@ -448,6 +502,33 @@ index 4f820113..1a85bace 100644
  	t.Setenv("NM_HOME", nmHome)
  	root := t.TempDir()
  	local := filepath.Join(root, "operator")
+diff --git a/internal/cli/axi_render.go b/internal/cli/axi_render.go
+index 231d6bee..2c54d299 100644
+--- a/internal/cli/axi_render.go
++++ b/internal/cli/axi_render.go
+@@ -671,13 +671,21 @@ func gateFields(gate stepView) []toon.Field {
+ 	return gateFieldsForRun(gate, "")
+ }
+ 
++func approveCommand(gate stepView, runID string) string {
++	command := "no-mistakes axi respond" + runFlag(runID) + " --action approve"
++	if pipeline.ApprovalIsTestException(types.StepName(gate.Name), gate.FindingsJSON, "") {
++		command += ` --reason "<the operator's reason>"`
++	}
++	return command
++}
++
+ // gateFieldsForRun renders the gate with every follow-up command that accepts
+ // --run carrying runID, so a caller that selected the run by id keeps naming it.
+ func gateFieldsForRun(gate stepView, runID string) []toon.Field {
+ 	respond := "no-mistakes axi respond" + runFlag(runID)
+ 	coverageHelp := "Run `" + respond + " --action complete-coverage` to review only the remaining paths using stored coverage for this source"
+ 	help := []string{
+-		"Run `" + respond + " --action approve` to accept this step and continue",
++		"Run `" + approveCommand(gate, runID) + "` to accept this step and continue",
+ 		"Run `" + respond + " --action fix --findings <ids> [--ignore <ids>]` to have the pipeline fix the selected findings (do not edit files yourself); list every finding below in `--findings` or `--ignore`, unless an earlier round of this step already decided it, and a finding that round chose to fix cannot be declined by a later response",
+ 	}
+ 	if pipeline.HasReviewFixRoundLimit(gate.FindingsJSON) {
 diff --git a/internal/cli/daemon_cmd.go b/internal/cli/daemon_cmd.go
 index 5f15dded..f2c39369 100644
 --- a/internal/cli/daemon_cmd.go
@@ -2021,6 +2102,72 @@ index 444e8a6a..963bec39 100644
  // WithRoot returns Paths rooted at a custom directory (for testing).
  func WithRoot(root string) *Paths {
  	return &Paths{root: root}
+diff --git a/internal/pipeline/executor.go b/internal/pipeline/executor.go
+index 2a07087c..bd2037f2 100644
+--- a/internal/pipeline/executor.go
++++ b/internal/pipeline/executor.go
+@@ -139,6 +139,7 @@ type Executor struct {
+ 	// wherever e.waiting is.
+ 	waitingFindings     string
+ 	waitingStepResultID string
++	waitingRunID        string
+ 	// waitingRoundID is the round the parked gate belongs to. The response path
+ 	// records the decision against it before the caller is told what was
+ 	// recorded, so an echo never claims a decision that is not durable.
+@@ -438,6 +439,13 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
+ 		}
+ 		response.approvalOverride = unresolved
+ 	}
++	if action == types.ActionApprove && strings.TrimSpace(approvalReason) == "" && ApprovalIsTestException(step, e.waitingFindings, response.approvalOverride) {
++		e.mu.Unlock()
++		return RespondDispositions{}, &RespondRefusal{
++			Message: "approving this Test step records a Test exception, which needs the operator's reason",
++			Help:    fmt.Sprintf("The gate is still parked: run `no-mistakes axi respond --run %s --step test --action approve --reason \"<the operator's reason>\"`, or use fix, skip, or abort.", e.waitingRunID),
++		}
++	}
+ 	dispositions := RespondDispositions{}
+ 	if action == types.ActionFix {
+ 		// Validate against the parked gate while the mutex still holds it: the
+@@ -597,6 +605,23 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
+ 	return dispositions, nil
+ }
+ 
++// ApprovalIsTestException reports whether approving step on these findings
++// records a Test exception. A client has no override to pass, so the
++// failed-command finding counts on its own.
++func ApprovalIsTestException(step types.StepName, findingsJSON, override string) bool {
++	if step != types.StepTest {
++		return false
++	}
++	record := db.StepResult{StepName: step, Status: types.StepStatusCompleted, OverrideReason: &override, ApprovalReason: new(string)}
++	if findingsJSON != "" {
++		record.FindingsJSON = &findingsJSON
++	}
++	findings, _ := types.ParseFindingsJSON(findingsJSON)
++	return record.TestOverrideReason() != "" || slices.ContainsFunc(findings.Items, func(item types.Finding) bool {
++		return item.Category == types.FindingCategoryTestCommand
++	})
++}
++
+ // roundsForFixValidation loads this step's earlier rounds for a fix response's
+ // validation. It fails closed for the same reason splitFixResponse refuses an
+ // unreadable gate payload: a response validated without the earlier decisions
+@@ -1089,6 +1114,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
+ 	e.waitingRedispatched = false
+ 	e.waitingFindings = gate.findings
+ 	e.waitingStepResultID = gate.stepResult.ID
++	e.waitingRunID = run.ID
+ 	e.waitingRoundID = gate.lastRoundID
+ 	e.mu.Unlock()
+ 	e.emitStepEventWithFindingsAndError(
+@@ -2169,6 +2195,7 @@ rounds:
+ 			e.waitingRedispatched = redispatched
+ 			e.waitingFindings = effectiveFindings
+ 			e.waitingStepResultID = sr.ID
++			e.waitingRunID = run.ID
+ 			e.waitingRoundID = currentRoundID
+ 			e.mu.Unlock()
+ 
 diff --git a/internal/pipeline/steps/document.go b/internal/pipeline/steps/document.go
 index 93783d91..f9b905c8 100644
 --- a/internal/pipeline/steps/document.go
@@ -2271,3 +2418,20 @@ index 1b504681..d1299066 100644
 +		t.Fatalf("expected combined fallback: %v", calls)
 +	}
 +}
+diff --git a/internal/tui/view.go b/internal/tui/view.go
+index ceb9dfe0..363811b3 100644
+--- a/internal/tui/view.go
++++ b/internal/tui/view.go
+@@ -108,7 +108,11 @@ func (m Model) View() string {
+ 		visibleErr = reviewErr
+ 	}
+ 	if visibleErr != nil {
+-		appendExtraSection(renderErrorBox(visibleErr, rightWidth))
++		errorBox := renderErrorBox(visibleErr, rightWidth)
++		extraSections = append(extraSections, errorBox)
++		if contentBudget > 0 {
++			contentBudget = max(0, contentBudget-lipgloss.Height(errorBox))
++		}
+ 	}
+ 	if m.syncConfirm && m.branchSync != nil {
+ 		extraSections = append(extraSections, renderSyncConfirmation(*m.branchSync, rightWidth))

@@ -165,11 +165,12 @@ sources with its matching patch. The steps above for `0.1.0` and their digests s
 
 | NoMistakes commit | Source archive | SHA-256 | Patch |
 | --- | --- | --- | --- |
-| `46f4b652f05f35fcda211901efefd08d7ad57e9b` | `no-mistakes-46f4b652.tar.gz` | `052c10aa01cfd4395bb5461944bdebed79c3c4d5de0c221890d81f6d88ea6a0b` | [`anyharness-46f4b652.patch`](tools/gatekeeper/anyharness-46f4b652.patch) |
+| `46f4b652f05f35fcda211901efefd08d7ad57e9b` | `no-mistakes-46f4b652.tar.gz` | `052c10aa01cfd4395bb5461944bdebed79c3c4d5de0c221890d81f6d88ea6a0b` | [`anyharness-0.2.1.patch`](tools/gatekeeper/anyharness-0.2.1.patch) for the next release, [`anyharness-46f4b652.patch`](tools/gatekeeper/anyharness-46f4b652.patch) published in `0.2.0` |
 | `91d52d7b96068808cfc2f49c872b81957028a3fc` | `no-mistakes-91d52d7b.tar.gz` | `b7c7215c84ec4c57c25b4d660bc11a8808eacebd85b8268a505116203894611d` | [`anyharness.patch`](tools/gatekeeper/anyharness.patch), published in `0.1.0` and `0.1.1` |
 
-Use the `46f4b652` source for new releases. Use `91d52d7b` to reproduce `0.1.1`. Until a release retains the new
-archive, download it from the upstream repository and check its SHA-256:
+Use the `46f4b652` source and the `0.2.1` patch for the next release. Never change a published patch.
+Use `91d52d7b` to reproduce `0.1.1`. Until a release retains the new archive, download it from the upstream
+repository and check its SHA-256:
 
 ```sh
 source="$PWD/no-mistakes-46f4b652.tar.gz"
@@ -180,14 +181,18 @@ shasum -a 256 "$source"
 The builder recognizes the source by its SHA-256 and refuses any other archive. It also refuses a patch
 that inserts lines without context into the `46f4b652` source, because Git could insert them at the wrong places.
 
-The `46f4b652` patch adds `pstack-custody HOME`. PStack calls it on a stopped gate before a switch.
+Both `46f4b652` patches add `pstack-custody HOME`. PStack calls it on a stopped gate before a switch.
 It prints one JSON object with `schema`, `repository`, `main`, `origin_sha256`, and `held`. An empty `held` means
 the gate owns no unfinished or unpublished work. A nonzero exit means unknown, and PStack must not switch.
 The command writes nothing to the gate. It reads gates from `0.1.0` onward and refuses a database that a later version changed.
 Change `schema` when the meaning of a field changes.
 
-To move to a later upstream commit, commit the patched `46f4b652` tree and cherry-pick that commit onto the new one.
-Write the new patch with `git diff --binary -U3`. The `TestPstackCustody` tests must pass on the new commit. Add the commit and its archive digest to `SOURCES` in
+The `0.2.1` patch also refuses to approve a Test step without a reason when the approval would be reported as a Test exception.
+Nothing is recorded and Test stays parked. The refusal covers `--yes`, `axi respond`, the terminal interface and resumed runs,
+and it names the `axi respond` command that takes `--reason`.
+
+To move to a later upstream commit, commit the `46f4b652` tree with the `0.2.1` patch and cherry-pick that commit onto the new one.
+Write the new patch with `git diff --binary -U3`. The `TestPstack` tests must pass on the new commit. Add the commit and its archive digest to `SOURCES` in
 `tools/gatekeeper-release`.
 
 The builder picks Go from the version. `0.1.0` and `0.1.1` need Go 1.25.0, and every other version needs Go 1.27.5.
@@ -201,13 +206,13 @@ reproduce the reviewed metadata on each platform.
 The next release can add a Linux ARM64 target, built with cgo off on a Linux aarch64 machine.
 The `0.1.0` release keeps its two targets, and the builder refuses linux/arm64 without `--patch`.
 
-Set `source` to the source archive, `patch` to its patch, and `version` to the new version, such as `0.2.0`.
+Set `source` to the source archive, `patch` to its patch, and `version` to the new version, such as `0.2.1`.
 Use the `proxy` and `image` values from the steps above. Set `go` to `go1.27.5.linux-amd64.tar.gz`. Both sources lock the same Go modules.
 
 ### Check the cache keys
 
 PStack caches each build under its `key`, or under its `source_key` when it builds from source. Reusing a key would
-leave an older binary in place. Build `0.2.0` only from the patch that has `pstack-custody`. Run this check before the
+leave an older binary in place. Build `0.2.1` only from its own patch. Run this check before the
 candidate builds, and again before the reviewed rebuilds whenever `patch` or `source` is set to a different file:
 
 ```sh
@@ -215,8 +220,8 @@ PSTACK_GATEKEEPER_PATCH="$patch" PSTACK_GATEKEEPER_SOURCE="$source" \
   python3 -B -m unittest discover -s tests -p test_gatekeeper_source.py -k cache_keys
 ```
 
-It reads the patch and source that the build will use. It checks that the `0.1.0` and `0.1.1` keys still match the
-published contracts, and that no `0.2.0` key matches them or an earlier `0.2.0` trial. Require `OK` from a nonempty run.
+It reads the patch and source that the build will use. It checks that the `0.1.0`, `0.1.1` and `0.2.0` keys still match the
+published contracts, and that no `0.2.1` key matches them or an earlier `0.2.0` trial. Require `OK` from a nonempty run.
 
 Anyone who prepared an earlier `0.2.0` trial should delete its folders from `~/.cache/pstack/no-mistakes`. An absolute
 `XDG_CACHE_HOME` replaces `~/.cache`. The new keys never use those folders. The test lists their names in `TRIAL_KEYS`.
