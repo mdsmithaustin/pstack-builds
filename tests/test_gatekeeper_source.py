@@ -12,7 +12,7 @@ from unittest.mock import patch
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 OLD = "91d52d7b96068808cfc2f49c872b81957028a3fc"
 NEW = "46f4b652f05f35fcda211901efefd08d7ad57e9b"
-PATCH = TOOLS / "gatekeeper/anyharness-46f4b652.patch"
+PATCH = TOOLS / "gatekeeper/anyharness-0.2.1.patch"
 UPSTREAM = "one\ntwo\nthree\nfour\n"
 CONTEXT = b"""diff --git a/f b/f
 --- a/f
@@ -136,36 +136,45 @@ class SourceSelection(unittest.TestCase):
             assemble("mixed", inputs=mixed, version="0.2.0")
 
 
-# Keys in the published 0.1.0 and 0.1.1 contracts. A 0.1.x source_key does not depend on the version.
+# Keys in the published contracts. A source_key does not depend on the version.
 PUBLISHED_KEYS = {
     "0.1.0": {"linux-amd64": "4f75e91a893e1cd2e907b240"},
     "0.1.1": {"darwin-arm64": "f7a0022e15820ca6aa090d15", "linux-amd64": "669d348030a5d035be3c2378",
               "linux-arm64": "ec4d58aee387529d41f51006"},
+    "0.2.0": {"darwin-arm64": "4af79e1b79640c3c9a011187", "linux-amd64": "bf6be1bbb766b813d0a3bc38",
+              "linux-arm64": "54cec35e3b64d408d31d2edb"},
 }
-PUBLISHED_SOURCE_KEYS = {"darwin-arm64": "f7a0022e15820ca6aa090d15", "linux-amd64": "cf16f43d27d3e0ca97d10fe2",
-                         "linux-arm64": "ce87c8f9bf2f197e0cd9949c"}
+PUBLISHED_SOURCE_KEYS = {
+    "0.1.1": {"darwin-arm64": "f7a0022e15820ca6aa090d15", "linux-amd64": "cf16f43d27d3e0ca97d10fe2",
+              "linux-arm64": "ce87c8f9bf2f197e0cd9949c"},
+    "0.2.0": {"darwin-arm64": "4af79e1b79640c3c9a011187", "linux-amd64": "61fb0bcef8ec402762ee62b9",
+              "linux-arm64": "63cd2ebe148f8ad90b2095b9"},
+}
+PUBLISHED_INPUTS = {"0.1.0": ("anyharness.patch", OLD), "0.1.1": ("anyharness.patch", OLD),
+                    "0.2.0": ("anyharness-46f4b652.patch", NEW)}
 # The unpublished 0.2.0 trial from Go 1.25.0, before the engine reported custody.
 TRIAL_KEYS = {"a713a1b424f6a9dc0825348a", "f2196b3a50f9192580082d84", "595182f2932fd30fbb9bf1a2",
               "12bdf03d1f305fd4663f9322", "5c64361b0a10fceb4eb621c7"}
 
 
 class CacheKeys(unittest.TestCase):
-    def test_cache_keys_keep_0_1_x_and_are_new_for_0_2_0(self):
-        """Matt: accept new candidate keys for 0.2.0, keep the published 0.1.1 keys, and check the keys before building."""
+    def test_cache_keys_keep_published_releases_and_are_new_for_0_2_1(self):
+        """GATEKEEPER-RELEASE.md: "Reusing a key would leave an older binary in place.\""""
         tool = runpy.run_path(str(TOOLS / "gatekeeper-release"))
-        published = tool["PATCH"].read_bytes()
         candidate = Path(os.environ.get("PSTACK_GATEKEEPER_PATCH", PATCH)).read_bytes()
         source = os.environ.get("PSTACK_GATEKEEPER_SOURCE")
         revision = NEW if source is None else tool["source_revision"](Path(source))
         platforms = {"-".join(platform): platform for platform in tool["NEXT_TARGETS"]}
-        for version, keys in PUBLISHED_KEYS.items():
-            for name, key in keys.items():
-                self.assertEqual(tool["next_target"](platforms[name], version, published)["key"], key)
-        for name, key in PUBLISHED_SOURCE_KEYS.items():
-            self.assertEqual(tool["source_key"](platforms[name], published), key)
-        used = {key for keys in PUBLISHED_KEYS.values() for key in keys.values()}
-        used |= {*PUBLISHED_SOURCE_KEYS.values(), *TRIAL_KEYS}
+        used = set(TRIAL_KEYS)
+        for version, (name, published_revision) in PUBLISHED_INPUTS.items():
+            published = (TOOLS / "gatekeeper" / name).read_bytes()
+            for target, key in PUBLISHED_KEYS[version].items():
+                self.assertEqual(tool["next_target"](platforms[target], version, published, published_revision)["key"], key)
+                used.add(key)
+            for target, key in PUBLISHED_SOURCE_KEYS.get(version, {}).items():
+                self.assertEqual(tool["source_key"](platforms[target], published, published_revision), key)
+                used.add(key)
         for name, platform in platforms.items():
-            target = tool["next_target"](platform, "0.2.0", candidate, revision)
+            target = tool["next_target"](platform, "0.2.1", candidate, revision)
             self.assertEqual(target["go"], "go1.27.5")
             self.assertTrue({target["key"], tool["source_key"](platform, candidate, revision)}.isdisjoint(used), name)

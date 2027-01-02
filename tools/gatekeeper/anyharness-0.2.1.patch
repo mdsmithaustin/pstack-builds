@@ -1,0 +1,2446 @@
+diff --git a/cmd/no-mistakes/main.go b/cmd/no-mistakes/main.go
+index 80ff1a7f..13078746 100644
+--- a/cmd/no-mistakes/main.go
++++ b/cmd/no-mistakes/main.go
+@@ -7,11 +7,14 @@ import (
+ 	"io"
+ 	"log/slog"
+ 	"os"
++	"path/filepath"
+ 	"strings"
+ 	"time"
+ 
+ 	"github.com/kunchenguid/no-mistakes/internal/cli"
+ 	"github.com/kunchenguid/no-mistakes/internal/daemon"
++	"github.com/kunchenguid/no-mistakes/internal/gate"
++	"github.com/kunchenguid/no-mistakes/internal/ipc"
+ 	"github.com/kunchenguid/no-mistakes/internal/paths"
+ 	"github.com/kunchenguid/no-mistakes/internal/shellenv"
+ 	"github.com/kunchenguid/no-mistakes/internal/telemetry"
+@@ -24,9 +27,106 @@ var prepareDaemonRunStdio = daemon.PrepareRunStdio
+ var runDaemon = daemon.RunRestartable
+ 
+ func main() {
++	if len(os.Args) == 3 && os.Args[1] == "pstack-check" {
++		if err := cli.CheckPstack(os.Args[2]); err != nil {
++			fmt.Fprintln(os.Stderr, err)
++			os.Exit(2)
++		}
++		return
++	}
++	if len(os.Args) == 3 && os.Args[1] == "pstack-custody" {
++		if err := cli.ReportPstackCustody(os.Stdout, os.Args[2]); err != nil {
++			fmt.Fprintln(os.Stderr, err)
++			os.Exit(2)
++		}
++		return
++	}
++	root := os.Getenv("NM_HOME")
++	exe, err := os.Executable()
++	if err != nil {
++		fmt.Fprintln(os.Stderr, err)
++		os.Exit(2)
++	}
++	if home := filepath.Dir(exe); filepath.Base(home) == "pstack-nm" {
++		if root != "" && home != root {
++			fmt.Fprintln(os.Stderr, "managed binary and home disagree")
++			os.Exit(2)
++		}
++		root = home
++		if err := os.Setenv("NM_HOME", home); err != nil {
++			panic(err)
++		}
++		stamp, err := os.ReadFile(filepath.Join(home, "build"))
++		if err != nil || ipc.PstackBuild == "" || string(stamp) != ipc.PstackBuild {
++			fmt.Fprintln(os.Stderr, "wrong managed build")
++			os.Exit(2)
++		}
++		p := paths.WithRoot(home)
++		if len(os.Args) == 3 && os.Args[1] == "pstack-stage" {
++			if err := gate.StagePstack(context.Background(), p, os.Args[2]); err != nil {
++				fmt.Fprintln(os.Stderr, err)
++				os.Exit(2)
++			}
++			return
++		}
++		if len(os.Args) > 1 && os.Args[1] == "export" {
++			os.Exit(run())
++		}
++		if err := gate.CheckPstackOwner(context.Background(), p); err != nil {
++			fmt.Fprintln(os.Stderr, err)
++			os.Exit(2)
++		}
++		if !managedCommand(os.Args[1:]) {
++			fmt.Fprintln(os.Stderr, "use the pstack wrapper to manage this gate")
++			os.Exit(2)
++		}
++	} else if filepath.Base(root) != "pstack-nm-trial" {
++		fmt.Fprintln(os.Stderr, "expected a private trial or managed binary")
++		os.Exit(2)
++	}
++	if err := paths.CheckTrialRoot(root); err != nil {
++		fmt.Fprintln(os.Stderr, err)
++		os.Exit(2)
++	}
++	if len(os.Args) < 2 || os.Args[1] != "export" {
++		if err := checkTrial(root); err != nil {
++			fmt.Fprintln(os.Stderr, err)
++			os.Exit(2)
++		}
++	}
+ 	os.Exit(run())
+ }
+ 
++func checkTrial(root string) error {
++	if err := paths.CheckTrialRoot(root); err != nil {
++		return err
++	}
++	if ipc.PstackBuild == "" {
++		return nil
++	}
++	socket := paths.WithRoot(root).Socket()
++	info, err := os.Lstat(socket)
++	if os.IsNotExist(err) {
++		return nil
++	}
++	if err != nil || info.Mode()&os.ModeSymlink != 0 {
++		return fmt.Errorf("invalid trial socket")
++	}
++	client, err := ipc.Dial(socket)
++	if err != nil {
++		return fmt.Errorf("trial socket unavailable: %w", err)
++	}
++	defer client.Close()
++	var result ipc.HealthResult
++	if err := client.CallWithTimeout(ipc.MethodHealth, &ipc.HealthParams{}, &result, ipc.DefaultDialTimeout); err != nil {
++		return err
++	}
++	if result.Status != "ok" || result.TrialBuild != ipc.PstackBuild || paths.CheckTrialRoot(result.TrialRoot) != nil {
++		return fmt.Errorf("daemon does not match this pstack trial build and home")
++	}
++	return nil
++}
++
+ func run() int {
+ 	if handled, exitCode, err := shellenv.RunWindowsCooperativeCommandHelper(os.Args[1:]); handled {
+ 		if err != nil {
+@@ -47,6 +147,10 @@ func run() int {
+ 		fmt.Fprintln(os.Stderr, err)
+ 		return 1
+ 	} else if ok {
++		if err := paths.CheckTrialRoot(root); err != nil {
++			fmt.Fprintln(os.Stderr, err)
++			return 1
++		}
+ 		if err := os.Setenv("NM_HOME", root); err != nil {
+ 			fmt.Fprintln(os.Stderr, err)
+ 			return 1
+@@ -62,6 +166,10 @@ func run() int {
+ 		return 1
+ 	} else if ok {
+ 		if root != "" {
++			if err := paths.CheckTrialRoot(root); err != nil {
++				fmt.Fprintln(os.Stderr, err)
++				return 1
++			}
+ 			if err := os.Setenv("NM_HOME", root); err != nil {
+ 				fmt.Fprintln(os.Stderr, err)
+ 				return 1
+@@ -89,7 +197,7 @@ func run() int {
+ 		return 0
+ 	}
+ 
+-	update.MaybeNotifyAndCheck(os.Args[1:], os.Stderr)
++	// This trial stays on its pinned source.
+ 
+ 	// Redirect slog to a file for interactive CLI commands so logs never
+ 	// leak into user-facing output. The daemon process sets up its own
+@@ -167,3 +275,21 @@ func cliLogWriter() io.Writer {
+ 	}
+ 	return f
+ }
++
++func managedCommand(args []string) bool {
++	if len(args) == 0 {
++		return false
++	}
++	switch args[0] {
++	case "axi", "doctor", "rerun":
++		return true
++	case "daemon":
++		if len(args) > 1 {
++			switch args[1] {
++			case "run", "stop", "status", "admit-push", "notify-push", "log-sink":
++				return true
++			}
++		}
++	}
++	return false
++}
+diff --git a/cmd/no-mistakes/main_test.go b/cmd/no-mistakes/main_test.go
+index 9e5f6547..205a75b0 100644
+--- a/cmd/no-mistakes/main_test.go
++++ b/cmd/no-mistakes/main_test.go
+@@ -1,7 +1,10 @@
+ package main
+ 
+ import (
++	"context"
++	"encoding/json"
+ 	"fmt"
++	"github.com/kunchenguid/no-mistakes/internal/ipc"
+ 	"io"
+ 	"os"
+ 	"os/signal"
+@@ -377,3 +380,57 @@ func TestDaemonRunRootFromArgs_EnvDoesNotForceDaemonModeForProbes(t *testing.T)
+ 		})
+ 	}
+ }
++
++func TestPstackTrialHome(t *testing.T) {
++	dir, err := os.MkdirTemp("", "p-")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer os.RemoveAll(dir)
++	root := filepath.Join(dir, "pstack-nm-trial")
++	if err := os.Mkdir(root, 0700); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("NM_HOME", root)
++	old := ipc.PstackBuild
++	defer func() { ipc.PstackBuild = old }()
++	ipc.PstackBuild = "fixture"
++	if err := checkTrial(root); err != nil {
++		t.Fatal(err)
++	}
++	if checkTrial(dir) == nil {
++		t.Fatal("root override accepted")
++	}
++	for _, reply := range []ipc.HealthResult{{Status: "ok"}, {Status: "ok", TrialBuild: "other", TrialRoot: root}, {Status: "ok", TrialBuild: "fixture", TrialRoot: dir}, {Status: "ok", TrialBuild: "fixture", TrialRoot: root}} {
++		srv := ipc.NewServer()
++		srv.Handle(ipc.MethodHealth, func(context.Context, json.RawMessage) (interface{}, error) { return &reply, nil })
++		if err := srv.Listen(filepath.Join(root, "socket")); err != nil {
++			t.Fatal(err)
++		}
++		go srv.ServeReady()
++		err := checkTrial(root)
++		srv.CloseListener()
++		srv.Close()
++		if (err == nil) != (reply.TrialBuild == "fixture" && reply.TrialRoot == root) {
++			t.Fatalf("wrong daemon decision: %+v: %v", reply, err)
++		}
++	}
++}
++
++func TestPstackManagedCommands(t *testing.T) {
++	for _, command := range []string{"init", "eject", "update", "daemon", "install"} {
++		if managedCommand([]string{command}) {
++			t.Fatal(command)
++		}
++	}
++	for _, command := range []string{"start", "restart", "install", "uninstall"} {
++		if managedCommand([]string{"daemon", command}) {
++			t.Fatal(command)
++		}
++	}
++	for _, command := range []string{"run", "stop", "status", "admit-push", "notify-push", "log-sink"} {
++		if !managedCommand([]string{"daemon", command}) {
++			t.Fatal(command)
++		}
++	}
++}
+diff --git a/internal/agent/review_roles.go b/internal/agent/review_roles.go
+index 4d950821..ee0034c9 100644
+--- a/internal/agent/review_roles.go
++++ b/internal/agent/review_roles.go
+@@ -69,7 +69,12 @@ func WithReviewRoles(primary Agent, roles ReviewRoles) Agent {
+ 	return &reviewAgents{primary: primary, reviewer: roles.Reviewer, fixer: roles.Fixer}
+ }
+ 
++func WithPstackAgents(builder, reviewer, prose Agent) Agent {
++	return &reviewAgents{primary: builder, reviewer: RoundedRole{Agent: reviewer}, prose: prose}
++}
++
+ type reviewAgents struct {
++	prose    Agent
+ 	primary  Agent
+ 	reviewer RoundedRole
+ 	fixer    RoundedRole
+@@ -113,7 +118,11 @@ func (a *reviewAgents) SupportsSessionProvider(provider string) bool {
+ func (a *reviewAgents) ReportsAgentAttempts() bool { return true }
+ 
+ func (a *reviewAgents) all() []Agent {
+-	return append([]Agent{a.primary}, append(a.reviewer.agents(), a.fixer.agents()...)...)
++	all := append([]Agent{a.primary}, append(a.reviewer.agents(), a.fixer.agents()...)...)
++	if a.prose != nil {
++		all = append(all, a.prose)
++	}
++	return all
+ }
+ 
+ func (a *reviewAgents) NeutralizesGateInstructions() bool {
+@@ -134,6 +143,11 @@ func (a *reviewAgents) Run(ctx context.Context, opts RunOpts) (*Result, error) {
+ 		// between) and must route through the same reviewer chain.
+ 		selected = a.reviewer.pick(opts.Round, a.primary)
+ 		opts.Session = nil
++	case "document", "pr-draft":
++		if a.prose != nil {
++			selected = a.prose
++			opts.Session = nil
++		}
+ 	case "review-fix":
+ 		selected = a.fixer.pick(opts.Round, a.primary)
+ 	}
+diff --git a/internal/agent/review_roles_test.go b/internal/agent/review_roles_test.go
+index 4f498e3c..f30f9c14 100644
+--- a/internal/agent/review_roles_test.go
++++ b/internal/agent/review_roles_test.go
+@@ -176,3 +176,24 @@ func TestReviewRolesWithoutOverlaysIgnoreRounds(t *testing.T) {
+ 		t.Fatal("overlay without a takeover round served a turn")
+ 	}
+ }
++
++func TestPstackSessions(t *testing.T) {
++	builder, reviewer, prose := &roleRecorder{name: "codex"}, &roleRecorder{name: "claude"}, &roleRecorder{name: "grok"}
++	ag := WithPstackAgents(builder, reviewer, prose)
++	for _, purpose := range []string{"review", "review-coverage", "document", "pr-draft", "review-fix"} {
++		if _, err := ag.Run(context.Background(), RunOpts{Purpose: purpose, Session: &SessionRef{ID: "writer"}}); err != nil {
++			t.Fatal(err)
++		}
++	}
++	for _, a := range []*roleRecorder{reviewer, prose} {
++		if len(a.calls) != 2 || a.calls[0].Session != nil || a.calls[1].Session != nil {
++			t.Fatal("shared builder session")
++		}
++	}
++	if len(builder.calls) != 1 || builder.calls[0].Session == nil {
++		t.Fatal("lost fix session")
++	}
++	if err := ag.Close(); err != nil || builder.closed != 1 || reviewer.closed != 1 || prose.closed != 1 {
++		t.Fatal("incorrect agent cleanup")
++	}
++}
+diff --git a/internal/agentcfg/run_selection.go b/internal/agentcfg/run_selection.go
+index 8026ec79..152a5c5a 100644
+--- a/internal/agentcfg/run_selection.go
++++ b/internal/agentcfg/run_selection.go
+@@ -35,9 +35,28 @@ func ReviewerProfileInherited(profiles []RunSelection) bool {
+ 	return false
+ }
+ 
+-// ReviewerProfile pins the reviewer only. A request may inherit tuning from
++// PstackProfiles travel in the immutable reviewer selection, including on retry.
++type PstackProfiles struct {
++	DocsSHA256 string    `json:"docs_sha256,omitempty"`
++	Repo       string    `json:"repo"`
++	Builder    PstackArm `json:"builder"`
++	Prose      PstackArm `json:"prose"`
++}
++
++type PstackArm struct {
++	Agent  types.AgentName `json:"agent"`
++	Model  string          `json:"model"`
++	Effort Effort          `json:"effort"`
++}
++
++func (a PstackArm) pin() *ReviewerProfile {
++	return &ReviewerProfile{Agent: a.Agent, Model: a.Model, Effort: a.Effort}
++}
++
++// ReviewerProfile pins the reviewer. A request may inherit tuning from
+ // agent_config; persisted values always contain the resolved model and effort.
+ type ReviewerProfile struct {
++	Pstack *PstackProfiles `json:"pstack,omitempty"`
+ 	Agent  types.AgentName `json:"agent"`
+ 	Model  string          `json:"model"`
+ 	Effort Effort          `json:"effort"`
+@@ -47,6 +66,16 @@ func (p *ReviewerProfile) ValidateRequest() error {
+ 	if p == nil {
+ 		return nil
+ 	}
++	if x := p.Pstack; x != nil {
++		if x.Repo == "" || len(x.Repo) > 128 || p.Model == "" || p.Effort == "" {
++			return fmt.Errorf("incomplete pstack selection")
++		}
++		for _, arm := range []PstackArm{x.Builder, x.Prose} {
++			if err := arm.pin().Validate(); err != nil {
++				return fmt.Errorf("invalid pstack arm: %w", err)
++			}
++		}
++	}
+ 	if !Known(p.Agent) {
+ 		return fmt.Errorf("reviewer requires an explicit supported harness")
+ 	}
+@@ -92,7 +121,16 @@ func (p *ReviewerProfile) Validate() error {
+ }
+ 
+ func (p *ReviewerProfile) Matches(request *ReviewerProfile) bool {
+-	return request == nil || p != nil && p.Agent == request.Agent && (request.Model == "" || p.Model == request.Model) && (request.Effort == "" || p.Effort == request.Effort)
++	if request == nil {
++		return true
++	}
++	if p == nil || (p.Pstack == nil) != (request.Pstack == nil) {
++		return false
++	}
++	if p.Pstack != nil && *p.Pstack != *request.Pstack {
++		return false
++	}
++	return p.Agent == request.Agent && (request.Model == "" || p.Model == request.Model) && (request.Effort == "" || p.Effort == request.Effort)
+ }
+ 
+ func (p ReviewerProfile) Value() (driver.Value, error) {
+diff --git a/internal/branchsync/pstack_custody.go b/internal/branchsync/pstack_custody.go
+new file mode 100644
+index 00000000..d24f7da9
+--- /dev/null
++++ b/internal/branchsync/pstack_custody.go
+@@ -0,0 +1,17 @@
++package branchsync
++
++import (
++	"github.com/kunchenguid/no-mistakes/internal/db"
++)
++
++// PstackHeldRun returns the first run that still owns work a gate switch could
++// strand: an unfinished run, an active push, or a pipeline head that was
++// neither published nor returned.
++func PstackHeldRun(runs []*db.Run) *db.Run {
++	for _, run := range runs {
++		if !terminalRunStatus(run.Status) || run.PushActive || unpublishedPipelineHead(run) {
++			return run
++		}
++	}
++	return nil
++}
+diff --git a/internal/cli/axi.go b/internal/cli/axi.go
+index 31b59476..edefb581 100644
+--- a/internal/cli/axi.go
++++ b/internal/cli/axi.go
+@@ -217,7 +217,7 @@ func runAxiHome(cmd *cobra.Command) error {
+ 		}
+ 	}
+ 
+-	gated := false
++	approve := ""
+ 	gatedOnAnswers := false
+ 	gatedOnCoverage := false
+ 	hasBranchSync := false
+@@ -231,7 +231,7 @@ func runAxiHome(cmd *cobra.Command) error {
+ 			hasBranchSync = true
+ 		}
+ 		if gate, ok := rv.awaitingStep(); ok {
+-			gated = true
++			approve = approveCommand(gate, "")
+ 			gatedOnAnswers = pipeline.HasUnansweredReviewQuestion(gate.FindingsJSON)
+ 			gatedOnCoverage = pipeline.CanContinueReviewCoverage(types.StepName(gate.Name), gate.FindingsJSON)
+ 			fields = append(fields, gateFields(gate)...)
+@@ -265,8 +265,8 @@ func runAxiHome(cmd *cobra.Command) error {
+ 		help = append(help, "Run `no-mistakes axi answer --question <id> --answer \"<one of its options>\"` for each question in the gate; the reviewer resumes when none are open, and the answer that closes the last one follows the run to its next gate or outcome")
+ 	case gatedOnCoverage:
+ 		help = append(help, "Run `no-mistakes axi respond --action complete-coverage` to review only the remaining paths using stored coverage")
+-	case gated:
+-		help = append(help, "Run `no-mistakes axi respond --action approve` to clear the current gate")
++	case approve != "":
++		help = append(help, "Run `"+approve+"` to clear the current gate")
+ 	default:
+ 		help = append(help, "Run `no-mistakes axi status` to inspect the active run")
+ 	}
+diff --git a/internal/cli/axi_drive.go b/internal/cli/axi_drive.go
+index 2709cbde..c052529b 100644
+--- a/internal/cli/axi_drive.go
++++ b/internal/cli/axi_drive.go
+@@ -300,6 +300,7 @@ func newAxiRunCmd() *cobra.Command {
+ 	bindAxiWaitFlag(cmd, &wait)
+ 	bindPiProfileFlags(cmd, &model, &effort)
+ 	bindReviewerFlags(cmd)
++	cmd.Flags().String("pstack-profiles", "", "pin a repository's Anyharness profiles for an attended trial")
+ 	return cmd
+ }
+ 
+@@ -323,6 +324,9 @@ func runAxiRunWithPRText(cmd *cobra.Command, autoYes bool, skipSteps []types.Ste
+ 			return emitError(cmd, 2, err.Error())
+ 		}
+ 	}
++	if reviewer != nil && reviewer.Pstack != nil && (profile != nil || autoYes) {
++		return emitError(cmd, 2, "pstack profiles require attended mode without a Pi override")
++	}
+ 	if err := profile.ValidateRequest(); err != nil {
+ 		return emitError(cmd, 2, err.Error())
+ 	}
+@@ -1447,6 +1451,11 @@ func driveRunScoped(ctx context.Context, progress io.Writer, client *ipc.Client,
+ 				ignoreIDs = slices.DeleteFunc(ignoreIDs, func(id string) bool { return slices.Contains(result.DeclinedEarlierFix, id) })
+ 				result, err = sendRespond(client, runID, types.StepName(gate.Name), action, findingIDs, ignoreIDs, nil, nil, "", types.ResponseOriginAutoYes)
+ 			}
++			var refusal *respondRefusalError
++			if action == types.ActionApprove && gate.Name == string(types.StepTest) && errors.As(err, &refusal) {
++				fmt.Fprintf(progress, "%s: %s; --yes leaves this gate awaiting a response. %s\n", gate.Name, refusal.refusal, refusal.help)
++				return run, false, nil
++			}
+ 			if err != nil {
+ 				return nil, false, fmt.Errorf("auto-resolve %s: %w", gate.Name, err)
+ 			}
+@@ -1913,7 +1922,7 @@ func newAxiRespondCmd() *cobra.Command {
+ 	cmd.Flags().StringVar(&ignore, "ignore", "", "comma-separated finding IDs to decline (with --action fix); every finding the gate shows must be in --findings or --ignore unless an earlier round of this step already decided it, and a finding that round chose to fix cannot be declined")
+ 	cmd.Flags().StringVar(&instructions, "instructions", "", "guidance applied to selected findings; '-' reads stdin (exclusive with --instructions-file)")
+ 	cmd.Flags().StringVar(&instructionsFile, "instructions-file", "", "read fix guidance from a file (exclusive with --instructions)")
+-	cmd.Flags().StringVar(&reason, "reason", "", "reason preserved with a Test approval exception (--step test --action approve), and required with --action abort")
++	cmd.Flags().StringVar(&reason, "reason", "", "operator's reason, required to approve a Test exception (--step test --action approve) and with --action abort")
+ 	cmd.Flags().StringVar(&addFinding, "add-finding", "", "JSON finding object to add and fix; '-' reads stdin (exclusive with --add-finding-file)")
+ 	cmd.Flags().StringVar(&addFindingFile, "add-finding-file", "", "read JSON finding object from a file (exclusive with --add-finding)")
+ 	cmd.Flags().BoolVarP(&autoYes, "yes", "y", false, "auto-resolve subsequent eligible gates until a decision point or outcome; protected-path and Test unvalidated-work refusals require an explicit response, and an open review question requires `axi answer`")
+diff --git a/internal/cli/axi_omit_intent_test.go b/internal/cli/axi_omit_intent_test.go
+index 4f820113..1a85bace 100644
+--- a/internal/cli/axi_omit_intent_test.go
++++ b/internal/cli/axi_omit_intent_test.go
+@@ -74,7 +74,7 @@ func TestConflictingActiveRunOmitIntent(t *testing.T) {
+ // nothing was started.
+ func olderDaemonFixture(t *testing.T, probe func() (interface{}, error), configure ...func(*ipc.Server)) (launched *[]string) {
+ 	t.Helper()
+-	nmHome := makeSocketSafeTempDir(t)
++	nmHome := filepath.Join(makeSocketSafeTempDir(t), "pstack-nm-trial")
+ 	t.Setenv("NM_HOME", nmHome)
+ 	root := t.TempDir()
+ 	local := filepath.Join(root, "operator")
+diff --git a/internal/cli/axi_render.go b/internal/cli/axi_render.go
+index 231d6bee..475c1d01 100644
+--- a/internal/cli/axi_render.go
++++ b/internal/cli/axi_render.go
+@@ -4,6 +4,7 @@ import (
+ 	"fmt"
+ 	"log/slog"
+ 	"reflect"
++	"slices"
+ 	"strings"
+ 	"time"
+ 
+@@ -671,13 +672,28 @@ func gateFields(gate stepView) []toon.Field {
+ 	return gateFieldsForRun(gate, "")
+ }
+ 
++// approveCommand asks for a reason when approval may record a Test exception.
++// Only the daemon verifies a failed command, so its finding stands in here.
++func approveCommand(gate stepView, runID string) string {
++	command := "no-mistakes axi respond" + runFlag(runID) + " --action approve"
++	findings, _ := types.ParseFindingsJSON(gate.FindingsJSON)
++	override := ""
++	if slices.ContainsFunc(findings.Items, func(item types.Finding) bool { return item.Category == types.FindingCategoryTestCommand }) {
++		override = types.FindingCategoryTestCommand
++	}
++	if pipeline.ApprovalIsTestException(types.StepName(gate.Name), gate.FindingsJSON, override) {
++		command += ` --reason "<the operator's reason>"`
++	}
++	return command
++}
++
+ // gateFieldsForRun renders the gate with every follow-up command that accepts
+ // --run carrying runID, so a caller that selected the run by id keeps naming it.
+ func gateFieldsForRun(gate stepView, runID string) []toon.Field {
+ 	respond := "no-mistakes axi respond" + runFlag(runID)
+ 	coverageHelp := "Run `" + respond + " --action complete-coverage` to review only the remaining paths using stored coverage for this source"
+ 	help := []string{
+-		"Run `" + respond + " --action approve` to accept this step and continue",
++		"Run `" + approveCommand(gate, runID) + "` to accept this step and continue",
+ 		"Run `" + respond + " --action fix --findings <ids> [--ignore <ids>]` to have the pipeline fix the selected findings (do not edit files yourself); list every finding below in `--findings` or `--ignore`, unless an earlier round of this step already decided it, and a finding that round chose to fix cannot be declined by a later response",
+ 	}
+ 	if pipeline.HasReviewFixRoundLimit(gate.FindingsJSON) {
+diff --git a/internal/cli/daemon_cmd.go b/internal/cli/daemon_cmd.go
+index 5f15dded..f2c39369 100644
+--- a/internal/cli/daemon_cmd.go
++++ b/internal/cli/daemon_cmd.go
+@@ -84,9 +84,15 @@ func newDaemonAdmitPushCmd() *cobra.Command {
+ 			if err != nil {
+ 				return err
+ 			}
++			if filepath.Base(os.Getenv("NM_HOME")) == "pstack-nm" && (reviewer == nil || reviewer.Pstack == nil) {
++				return fmt.Errorf("managed gate requires the accepted pstack profiles")
++			}
+ 			// Resolve the daemon root from the gate itself, not NM_HOME: this
+ 			// runs as a git hook helper, and git sets no NM_HOME for a hook.
+ 			p, err := paths.ForGate(gatePath)
++			if err == nil {
++				err = paths.CheckTrialRoot(p.Root())
++			}
+ 			if err != nil {
+ 				return err
+ 			}
+@@ -201,6 +207,9 @@ func newDaemonNotifyPushCmd() *cobra.Command {
+ 			// Same as admit-push: the owning root is a property of the gate,
+ 			// not of whatever the pushing shell exported.
+ 			p, err := paths.ForGate(gatePath)
++			if err == nil {
++				err = paths.CheckTrialRoot(p.Root())
++			}
+ 			if err != nil {
+ 				return err
+ 			}
+diff --git a/internal/cli/init.go b/internal/cli/init.go
+index 7e08d32e..25684f87 100644
+--- a/internal/cli/init.go
++++ b/internal/cli/init.go
+@@ -38,6 +38,14 @@ func newInitCmd() *cobra.Command {
+ 		Args: cobra.NoArgs,
+ 		RunE: func(cmd *cobra.Command, args []string) error {
+ 			return trackCommand("init", func() error {
++				if !skipUserSkill {
++					return fmt.Errorf("pstack trial requires --skip-user-skill")
++				}
++				if existing, err := git.HasRemote(cmd.Context(), ".", "no-mistakes"); err != nil {
++					return err
++				} else if existing {
++					return fmt.Errorf("pstack trial requires a fresh checkout without an existing gate")
++				}
+ 				p, d, err := openResources()
+ 				if err != nil {
+ 					return err
+diff --git a/internal/cli/pstack_custody.go b/internal/cli/pstack_custody.go
+new file mode 100644
+index 00000000..426be739
+--- /dev/null
++++ b/internal/cli/pstack_custody.go
+@@ -0,0 +1,62 @@
++package cli
++
++import (
++	"crypto/sha256"
++	"encoding/json"
++	"fmt"
++	"io"
++	"io/fs"
++	"os"
++	"path/filepath"
++
++	"github.com/kunchenguid/no-mistakes/internal/branchsync"
++	"github.com/kunchenguid/no-mistakes/internal/db"
++	"github.com/kunchenguid/no-mistakes/internal/paths"
++)
++
++type pstackCustody struct {
++	Schema       int    `json:"schema"`
++	Repository   string `json:"repository"`
++	Main         string `json:"main"`
++	OriginSHA256 string `json:"origin_sha256"`
++	// Held names the work that blocks a switch. Empty means the gate can be left.
++	Held string `json:"held"`
++}
++
++// ReportPstackCustody tells the wrapper whether a stopped gate still owns work.
++// It never starts the daemon, migrates the database or writes to home. The
++// wrapper holds the daemon lock for the whole switch. An error means unknown,
++// and the wrapper must not switch.
++func ReportPstackCustody(w io.Writer, home string) error {
++	resolved, err := filepath.EvalSymlinks(home)
++	if err != nil || !filepath.IsAbs(home) || resolved != home {
++		return fmt.Errorf("expected an absolute gate home without links")
++	}
++	p := paths.WithRoot(home)
++	for _, path := range []string{p.Socket(), p.PIDFile(), p.HeldPushesFile(), p.DB() + "-wal", p.DB() + "-journal"} {
++		info, err := os.Lstat(path)
++		if os.IsNotExist(err) {
++			continue
++		}
++		running := path == p.Socket() || path == p.PIDFile()
++		if err != nil || info.Mode()&fs.ModeSymlink != 0 || running || info.Size() != 0 {
++			return fmt.Errorf("check pending gate state before switching: %s", filepath.Base(path))
++		}
++	}
++	if info, err := os.Lstat(p.DB()); err != nil || !info.Mode().IsRegular() {
++		return fmt.Errorf("missing gate database")
++	}
++	repos, runs, err := db.PstackCustody(p.DB())
++	if err != nil {
++		return err
++	}
++	if len(repos) != 1 {
++		return fmt.Errorf("expected one registration, found %d", len(repos))
++	}
++	report := pstackCustody{Schema: 1, Repository: repos[0].ID, Main: repos[0].WorkingPath,
++		OriginSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(repos[0].UpstreamURL)))}
++	if run := branchsync.PstackHeldRun(runs); run != nil {
++		report.Held = fmt.Sprintf("run %s on %q", run.ID, run.Branch)
++	}
++	return json.NewEncoder(w).Encode(report)
++}
+diff --git a/internal/cli/pstack_custody_test.go b/internal/cli/pstack_custody_test.go
+new file mode 100644
+index 00000000..13a0f9dc
+--- /dev/null
++++ b/internal/cli/pstack_custody_test.go
+@@ -0,0 +1,187 @@
++package cli
++
++import (
++	"bytes"
++	"crypto/sha256"
++	"database/sql"
++	"encoding/json"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++
++	"github.com/kunchenguid/no-mistakes/internal/db"
++	"github.com/kunchenguid/no-mistakes/internal/types"
++)
++
++const custodyOrigin = "https://example.com/acme/widget.git"
++
++func custodyGate(t *testing.T, statements ...string) string {
++	t.Helper()
++	home, err := filepath.EvalSymlinks(t.TempDir())
++	if err != nil {
++		t.Fatal(err)
++	}
++	path := filepath.Join(home, "state.sqlite")
++	d, err := db.Open(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := d.InsertRepoWithID("repo", "/work/widget", custodyOrigin, "main"); err != nil {
++		t.Fatal(err)
++	}
++	if err := d.Close(); err != nil {
++		t.Fatal(err)
++	}
++	raw, err := sql.Open("sqlite", path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, statement := range append(statements, `PRAGMA wal_checkpoint(TRUNCATE)`) {
++		if _, err := raw.Exec(statement); err != nil {
++			t.Fatalf("%s: %v", statement, err)
++		}
++	}
++	if err := raw.Close(); err != nil {
++		t.Fatal(err)
++	}
++	return home
++}
++
++func custodyRun(id, status string, active int, submitted, head, pushed, verified, returned string) string {
++	return fmt.Sprintf(`INSERT INTO runs (id, repo_id, branch, base_sha, created_at, updated_at, status, push_active,
++		submitted_head_sha, head_sha, last_pushed_sha, terminal_head_verified_at, custody_returned_at)
++		VALUES ('%s', 'repo', 'topic', 'base', 1, 1, '%s', %d, %s, '%s', %s, %s, %s)`,
++		id, status, active, submitted, head, pushed, verified, returned)
++}
++
++func files(t *testing.T, home string) map[string]string {
++	t.Helper()
++	entries, err := os.ReadDir(home)
++	if err != nil {
++		t.Fatal(err)
++	}
++	found := map[string]string{}
++	for _, entry := range entries {
++		data, err := os.ReadFile(filepath.Join(home, entry.Name()))
++		if err != nil {
++			t.Fatal(err)
++		}
++		found[entry.Name()] = fmt.Sprintf("%x", sha256.Sum256(data))
++	}
++	return found
++}
++
++func TestPstackCustodyReportsUnfinishedAndUnpublishedWork(t *testing.T) {
++	for name, tc := range map[string]struct {
++		run  string
++		held bool
++	}{
++		"unfinished":                 {custodyRun("r", "running", 0, "'a'", "a", "'a'", "1", "1"), true},
++		"unknown status":             {custodyRun("r", "parked", 0, "'a'", "a", "'a'", "1", "1"), true},
++		"push still active":          {custodyRun("r", "completed", 1, "'a'", "a", "'a'", "1", "1"), true},
++		"moved head never published": {custodyRun("r", "failed", 0, "'a'", "b", "NULL", "1", "NULL"), true},
++		"newer head than published":  {custodyRun("r", "failed", 0, "'a'", "c", "'b'", "1", "NULL"), true},
++		"older unpublished behind newer published": {custodyRun("r", "failed", 0, "'a'", "b", "NULL", "1", "NULL") + ";" +
++			custodyRun("s", "completed", 0, "'b'", "b", "'b'", "1", "NULL"), true},
++		"damaged push flag":      {custodyRun("r", "completed", 0, "'a'", "a", "'a'", "1", "NULL") + "; UPDATE runs SET push_active = 'false'", true},
++		"unverified final head":  {custodyRun("r", "failed", 0, "'a'", "a", "NULL", "NULL", "NULL"), true},
++		"published":              {custodyRun("r", "completed", 0, "'a'", "b", "'b'", "1", "NULL"), false},
++		"returned to the caller": {custodyRun("r", "failed", 0, "'a'", "b", "NULL", "NULL", "1"), false},
++		"unmoved and verified":   {custodyRun("r", "failed", 0, "'a'", "a", "NULL", "1", "NULL"), false},
++		"never submitted":        {custodyRun("r", "cancelled", 0, "NULL", "a", "NULL", "NULL", "NULL"), false},
++		// The wrapper's former list missed this final state and could never leave the gate.
++		"interrupted monitor": {custodyRun("r", string(types.RunCIMonitorInterrupted), 0, "'a'", "a", "'a'", "1", "NULL"), false},
++	} {
++		t.Run(name, func(t *testing.T) {
++			home := custodyGate(t, tc.run)
++			before := files(t, home)
++			var out bytes.Buffer
++			if err := ReportPstackCustody(&out, home); err != nil {
++				t.Fatal(err)
++			}
++			var got pstackCustody
++			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
++				t.Fatal(err)
++			}
++			want := pstackCustody{Schema: 1, Repository: "repo", Main: "/work/widget",
++				OriginSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(custodyOrigin)))}
++			if tc.held {
++				want.Held = `run r on "topic"`
++			}
++			if got != want {
++				t.Fatalf("got %+v, want %+v", got, want)
++			}
++			if after := files(t, home); fmt.Sprint(after) != fmt.Sprint(before) {
++				t.Fatalf("the check changed the gate: %v, want %v", after, before)
++			}
++		})
++	}
++}
++
++func TestPstackCustodyReadsEarlierDatabasesAndRefusesLaterOnes(t *testing.T) {
++	published := custodyRun("r", "completed", 0, "'a'", "a", "'a'", "1", "NULL")
++	for name, tc := range map[string]struct {
++		change, want string
++	}{
++		"0.1.x without the Copilot table":    {`DROP TABLE copilot_review_requests`, ""},
++		"earlier without an unrelated field": {`ALTER TABLE runs DROP COLUMN transcript_homes`, ""},
++		"later table":                        {`CREATE TABLE pending_work (id TEXT)`, "a later version added pending_work"},
++		"view in place of runs": {`ALTER TABLE runs RENAME TO copilot_old; CREATE VIEW runs AS SELECT * FROM copilot_old WHERE 0`,
++			"no runs table"},
++		"earlier without a needed field": {`ALTER TABLE runs DROP COLUMN custody_returned_at`, "custody_returned_at"},
++		"later run field":                {`ALTER TABLE runs ADD COLUMN held_by TEXT`, "a later version added runs.held_by"},
++		"later repository field":         {`ALTER TABLE repos ADD COLUMN held_by TEXT`, "a later version added repos.held_by"},
++		"no runs table":                  {`DROP TABLE runs`, "no runs table"},
++		"second registration": {`INSERT INTO repos (id, working_path, upstream_url, default_branch, created_at)
++			VALUES ('other', '/work/other', 'x', 'main', 1)`, "expected one registration, found 2"},
++	} {
++		t.Run(name, func(t *testing.T) {
++			var out bytes.Buffer
++			err := ReportPstackCustody(&out, custodyGate(t, published, tc.change))
++			if tc.want == "" {
++				if err != nil || !strings.Contains(out.String(), `"held":""`) {
++					t.Fatalf("got %q, %v", out.String(), err)
++				}
++			} else if err == nil || !strings.Contains(err.Error(), tc.want) || out.Len() != 0 {
++				t.Fatalf("got %q, %v, want %q", out.String(), err, tc.want)
++			}
++		})
++	}
++}
++
++func TestPstackCustodyRefusesPendingState(t *testing.T) {
++	for name, content := range map[string]string{
++		"socket": "", "daemon.pid": "", "held-pushes.jsonl": "{}\n", "state.sqlite-wal": "x", "state.sqlite-journal": "x",
++	} {
++		t.Run(name, func(t *testing.T) {
++			home := custodyGate(t)
++			if err := os.WriteFile(filepath.Join(home, name), []byte(content), 0o600); err != nil {
++				t.Fatal(err)
++			}
++			if err := ReportPstackCustody(&bytes.Buffer{}, home); err == nil || !strings.HasSuffix(err.Error(), name) {
++				t.Fatalf("got %v", err)
++			}
++		})
++	}
++	home := custodyGate(t)
++	link := filepath.Join(t.TempDir(), "link")
++	if err := os.Symlink(home, link); err != nil {
++		t.Fatal(err)
++	}
++	for _, path := range []string{link, "relative", filepath.Join(home, "missing")} {
++		if err := ReportPstackCustody(&bytes.Buffer{}, path); err == nil {
++			t.Fatalf("accepted %s", path)
++		}
++	}
++	if err := os.Rename(filepath.Join(home, "state.sqlite"), filepath.Join(home, "moved")); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Symlink("moved", filepath.Join(home, "state.sqlite")); err != nil {
++		t.Fatal(err)
++	}
++	if err := ReportPstackCustody(&bytes.Buffer{}, home); err == nil {
++		t.Fatal("accepted a linked database")
++	}
++}
+diff --git a/internal/cli/pstack_test_exception_test.go b/internal/cli/pstack_test_exception_test.go
+new file mode 100644
+index 00000000..0911120b
+--- /dev/null
++++ b/internal/cli/pstack_test_exception_test.go
+@@ -0,0 +1,336 @@
++package cli
++
++import (
++	"context"
++	"errors"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	tea "github.com/charmbracelet/bubbletea"
++
++	"github.com/kunchenguid/no-mistakes/internal/daemon"
++	"github.com/kunchenguid/no-mistakes/internal/db"
++	"github.com/kunchenguid/no-mistakes/internal/gate"
++	"github.com/kunchenguid/no-mistakes/internal/git"
++	"github.com/kunchenguid/no-mistakes/internal/ipc"
++	"github.com/kunchenguid/no-mistakes/internal/paths"
++	"github.com/kunchenguid/no-mistakes/internal/pipeline"
++	"github.com/kunchenguid/no-mistakes/internal/pipeline/steps"
++	"github.com/kunchenguid/no-mistakes/internal/tui"
++	"github.com/kunchenguid/no-mistakes/internal/types"
++)
++
++const inconclusiveTest = `{"findings":[{"id":"test-1","severity":"warning","action":"ask-user","description":"not driven"}],"verdict":"inconclusive"}`
++
++const reasonFlag = ` --reason "<the operator's reason>"`
++
++type cannedTest struct {
++	steps.TestStep
++	outcome pipeline.StepOutcome
++}
++
++func (s *cannedTest) Execute(*pipeline.StepContext) (*pipeline.StepOutcome, error) {
++	outcome := s.outcome
++	return &outcome, nil
++}
++
++type passingStep types.StepName
++
++func (s passingStep) Name() types.StepName { return types.StepName(s) }
++
++func (s passingStep) Execute(*pipeline.StepContext) (*pipeline.StepOutcome, error) {
++	return &pipeline.StepOutcome{}, nil
++}
++
++type parkedTest struct {
++	t      *testing.T
++	p      *paths.Paths
++	d      *db.DB
++	runID  string
++	daemon chan error
++	step   *cannedTest
++}
++
++func parkTest(t *testing.T, findings string, exitCode int) *parkedTest {
++	t.Helper()
++	work := setupTestRepo(t)
++	t.Setenv("NM_HOME", filepath.Join(os.Getenv("NM_HOME"), "pstack-nm-trial"))
++	p := paths.WithRoot(os.Getenv("NM_HOME"))
++	if err := p.EnsureDirs(); err != nil {
++		t.Fatal(err)
++	}
++	config := "agent: claude\nagent_path_override:\n  claude: " + writeMockClaude(t, t.TempDir()) + "\nauto_fix:\n  test: 0\n"
++	if err := os.WriteFile(p.ConfigFile(), []byte(config), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	d, err := db.Open(p.DB())
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = d.Close() })
++	ctx := context.Background()
++	repo, _, err := gate.Init(ctx, d, p, ".")
++	if err != nil {
++		t.Fatal(err)
++	}
++	head, err := git.HeadSHA(ctx, ".")
++	if err != nil {
++		t.Fatal(err)
++	}
++	branch, err := git.CurrentBranch(ctx, ".")
++	if err != nil {
++		t.Fatal(err)
++	}
++	run(t, "", "git", "push", "origin", branch)
++	run(t, p.RepoDir(repo.ID), "git", "fetch", work, branch+":"+branch)
++
++	f := &parkedTest{t: t, p: p, d: d, step: &cannedTest{outcome: pipeline.StepOutcome{NeedsApproval: true, Findings: findings, ExitCode: exitCode}}}
++	f.start()
++	t.Cleanup(f.stop)
++	client := f.dial()
++	defer client.Close()
++	var pushed ipc.PushReceivedResult
++	if err := client.Call(ipc.MethodPushReceived, &ipc.PushReceivedParams{
++		Gate: p.RepoDir(repo.ID), Ref: "refs/heads/" + branch, Old: strings.Repeat("0", 40), New: head,
++	}, &pushed); err != nil {
++		t.Fatal(err)
++	}
++	f.runID = pushed.RunID
++	f.waitParked(types.StepStatusAwaitingApproval)
++	return f
++}
++
++func (f *parkedTest) start() {
++	f.t.Helper()
++	f.daemon = make(chan error, 1)
++	go func() {
++		f.daemon <- daemon.RunWithOptions(f.p, f.d, func() []pipeline.Step {
++			return []pipeline.Step{passingStep(types.StepIntent), passingStep(types.StepRebase), f.step, passingStep(types.StepDocument),
++				passingStep(types.StepLint), passingStep(types.StepPush), passingStep(types.StepPR), passingStep(types.StepCI)}
++		})
++	}()
++	waitForDaemonRunning(f.t, f.p)
++}
++
++func (f *parkedTest) stop() {
++	_ = daemon.Stop(f.p)
++	select {
++	case <-f.daemon:
++	case <-time.After(30 * time.Second):
++		f.t.Error("daemon did not stop")
++	}
++}
++
++func (f *parkedTest) dial() *ipc.Client {
++	f.t.Helper()
++	client, err := ipc.Dial(f.p.Socket())
++	if err != nil {
++		f.t.Fatal(err)
++	}
++	return client
++}
++
++func (f *parkedTest) test() *db.StepResult {
++	f.t.Helper()
++	steps, err := f.d.GetStepsByRun(f.runID)
++	if err != nil {
++		f.t.Fatal(err)
++	}
++	for _, step := range steps {
++		if step.StepName == types.StepTest {
++			return step
++		}
++	}
++	return &db.StepResult{}
++}
++
++func (f *parkedTest) waitParked(status types.StepStatus) {
++	f.t.Helper()
++	deadline := time.Now().Add(30 * time.Second)
++	for f.test().Status != status {
++		if time.Now().After(deadline) {
++			run, _ := f.d.GetRun(f.runID)
++			f.t.Fatalf("Test is %+v in run %+v, want %s", f.test(), run, status)
++		}
++		time.Sleep(10 * time.Millisecond)
++	}
++}
++
++func (f *parkedTest) requireParkedWithoutRecord(status types.StepStatus) {
++	f.t.Helper()
++	got := f.test()
++	if got.Status != status || got.ApprovalReason != nil || got.OverrideReason != nil {
++		f.t.Fatalf("Test is %s with approval reason %v and override %v, want %s and no record", got.Status, got.ApprovalReason, got.OverrideReason, status)
++	}
++}
++
++func runAxi(args ...string) (string, error) {
++	out, err := executeCmd(args...)
++	return strings.ReplaceAll(out, `\"`, `"`), err
++}
++
++func (f *parkedTest) respond(args ...string) (string, error) {
++	return runAxi(append([]string{"axi", "respond", "--run", f.runID, "--wait", "30s"}, args...)...)
++}
++
++func (f *parkedTest) requireReasonAccepted() {
++	f.t.Helper()
++	out, err := f.respond("--action", "approve", "--reason", "accepted for this trial")
++	if err != nil {
++		f.t.Fatalf("approve with a reason: %v\n%s", err, out)
++	}
++	if got := f.test(); got.Status != types.StepStatusCompleted || !strings.HasSuffix(got.TestOverrideReason(), "Test exception approved: accepted for this trial") {
++		f.t.Fatalf("Test is %s with exception %q", got.Status, got.TestOverrideReason())
++	}
++}
++
++func (f *parkedTest) requireApprovalHelp(approve string) {
++	f.t.Helper()
++	for want, args := range map[string][]string{
++		"to accept this step":       {"axi", "status"},
++		"to clear the current gate": {"axi"},
++	} {
++		out, err := runAxi(args...)
++		if err != nil || !strings.Contains(out, "Run `no-mistakes axi respond --action approve"+approve+"` "+want) {
++			f.t.Fatalf("%v does not say to approve with %q: %v\n%s", args, approve, err, out)
++		}
++	}
++}
++
++func (f *parkedTest) command() string {
++	return "no-mistakes axi respond --run " + f.runID + " --step test --action approve" + reasonFlag
++}
++
++func TestPstackTestExceptionNeedsAReason(t *testing.T) {
++	finding := func(id, category string) string {
++		return `{"findings":[{"id":"` + id + `","severity":"error","action":"ask-user","category":"` + category + `","description":"failed"}]}`
++	}
++	for name, tc := range map[string]struct {
++		findings string
++		exitCode int
++	}{
++		"inconclusive":   {inconclusiveTest, 0},
++		"no-go":          {`{"findings":[],"verdict":"no-go"}`, 0},
++		"failed command": {finding("test-1", types.FindingCategoryTestCommand), 7},
++		"budget cut":     {finding(types.FindingIDTestAgentTimeout, ""), 0},
++	} {
++		for _, when := range []string{"live", "after a restart"} {
++			t.Run(name+" "+when, func(t *testing.T) {
++				f := parkTest(t, tc.findings, tc.exitCode)
++				if when != "live" {
++					f.stop()
++					f.start()
++				}
++				f.requireApprovalHelp(reasonFlag)
++				for _, reason := range [][]string{nil, {"--reason", " \t\n"}} {
++					out, err := f.respond(append([]string{"--action", "approve"}, reason...)...)
++					var exit *exitError
++					if !errors.As(err, &exit) || exit.code != 2 || !strings.Contains(out, f.command()) {
++						t.Fatalf("approve %q: %v\n%s", reason, err, out)
++					}
++					f.requireParkedWithoutRecord(types.StepStatusAwaitingApproval)
++				}
++				f.requireReasonAccepted()
++			})
++		}
++	}
++}
++
++func TestPstackOrdinaryTestApprovalNeedsNoReason(t *testing.T) {
++	for name, tc := range map[string]struct{ findings, help string }{
++		"no surface":                     {`{"findings":[{"id":"test-1","severity":"warning","action":"ask-user","description":"no surface"}],"verdict":"no-surface"}`, ""},
++		"no verdict":                     {`{"findings":[{"id":"test-1","severity":"warning","action":"ask-user","description":"check this"}]}`, ""},
++		"no finding":                     {"", ""},
++		"passed command, agent category": {`{"findings":[{"id":"test-1","severity":"warning","action":"ask-user","category":"test-command","description":"no surface"}],"verdict":"no-surface"}`, reasonFlag},
++	} {
++		t.Run(name, func(t *testing.T) {
++			f := parkTest(t, tc.findings, 0)
++			f.requireApprovalHelp(tc.help)
++			if out, err := f.respond("--action", "approve"); err != nil {
++				t.Fatalf("approve: %v\n%s", err, out)
++			}
++			if got := f.test(); got.Status != types.StepStatusCompleted || got.TestOverrideReason() != "" {
++				t.Fatalf("Test is %s with exception %q", got.Status, got.TestOverrideReason())
++			}
++		})
++	}
++}
++
++func TestPstackYesLeavesATestExceptionParked(t *testing.T) {
++	for name, args := range map[string][]string{
++		"run":     {"axi", "run", "--intent", "validate the change", "--yes", "--wait", "30s"},
++		"respond": {"axi", "respond", "--action", "fix", "--findings", "test-1", "--yes", "--wait", "30s"},
++	} {
++		t.Run(name, func(t *testing.T) {
++			f := parkTest(t, inconclusiveTest, 0)
++			out, err := runAxi(args...)
++			if err != nil || !strings.Contains(out, "--yes leaves this gate awaiting a response") || !strings.Contains(out, f.command()) || strings.Contains(out, "--action approve`") {
++				t.Fatalf("%v: %v\n%s", args, err, out)
++			}
++			f.requireApprovalHelp(reasonFlag)
++			f.requireParkedWithoutRecord(types.StepStatusFixReview)
++			f.requireReasonAccepted()
++		})
++	}
++}
++
++var terminal = tea.WindowSizeMsg{Width: 80, Height: 24}
++
++type watchedTUI struct {
++	tea.Model
++	want  string
++	shown chan struct{}
++}
++
++func (w watchedTUI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
++	next, cmd := w.Model.Update(msg)
++	w.Model = next
++	lines := strings.Split(next.View(), "\n")
++	lines = lines[max(0, len(lines)-terminal.Height):]
++	screen := strings.Join(strings.Fields(strings.ReplaceAll(strings.Join(lines, "\n"), "│", " ")), " ")
++	if strings.Contains(screen, w.want) {
++		select {
++		case w.shown <- struct{}{}:
++		default:
++		}
++	}
++	return w, cmd
++}
++
++func TestPstackTUINamesTheCommandForATestException(t *testing.T) {
++	for name, tc := range map[string]struct {
++		key    rune
++		parked types.StepStatus
++	}{
++		"approve":      {'a', types.StepStatusAwaitingApproval},
++		"auto-resolve": {'y', types.StepStatusFixReview},
++	} {
++		t.Run(name, func(t *testing.T) {
++			f := parkTest(t, inconclusiveTest, 0)
++			client := f.dial()
++			defer client.Close()
++			var got ipc.GetRunResult
++			if err := client.Call(ipc.MethodGetRun, &ipc.GetRunParams{RunID: f.runID}, &got); err != nil {
++				t.Fatal(err)
++			}
++			model := watchedTUI{Model: tui.NewModel(f.p.Socket(), client, got.Run), want: f.command(), shown: make(chan struct{}, 1)}
++			ctx, cancel := context.WithCancel(context.Background())
++			program := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(nil), tea.WithoutRenderer(), tea.WithoutSignalHandler())
++			ended := make(chan struct{})
++			go func() { defer close(ended); _, _ = program.Run() }()
++			defer func() { cancel(); <-ended }()
++			program.Send(terminal)
++			program.Send(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{tc.key}})
++			select {
++			case <-model.shown:
++			case <-time.After(30 * time.Second):
++				t.Fatalf("the screen never showed %q; Test is %s", model.want, f.test().Status)
++			}
++			f.requireParkedWithoutRecord(tc.parked)
++			f.requireReasonAccepted()
++		})
++	}
++}
+diff --git a/internal/cli/reviewer_profile.go b/internal/cli/reviewer_profile.go
+index 164076e3..6ed8f431 100644
+--- a/internal/cli/reviewer_profile.go
++++ b/internal/cli/reviewer_profile.go
+@@ -37,6 +37,17 @@ func reviewerFromFlags(cmd *cobra.Command) (*agentcfg.ReviewerProfile, error) {
+ 			}
+ 		}
+ 	}
++	if cmd.Flags().Changed("pstack-profiles") {
++		raw, _ := cmd.Flags().GetString("pstack-profiles")
++		var p agentcfg.ReviewerProfile
++		if requested || json.Unmarshal([]byte(raw), &p) != nil || p.Pstack == nil || p.Validate() != nil {
++			return nil, fmt.Errorf("invalid or conflicting pstack profiles")
++		}
++		if len(formatReviewerPushOptions(&p)[0])-len(reviewerPushPrefix) > 1024 {
++			return nil, fmt.Errorf("pstack profiles exceed push option budget")
++		}
++		return &p, nil
++	}
+ 	if !requested {
+ 		return nil, nil
+ 	}
+@@ -72,7 +83,12 @@ func formatReviewerPushOptions(p *agentcfg.ReviewerProfile) []string {
+ 		return nil
+ 	}
+ 	b, _ := json.Marshal(p)
+-	return []string{reviewerPushPrefix + base64.RawURLEncoding.EncodeToString(b)}
++	raw := base64.RawURLEncoding.EncodeToString(b)
++	// A stock receive hook must refuse this option instead of stripping unknown fields.
++	if p.Pstack != nil {
++		raw = "!" + raw
++	}
++	return []string{reviewerPushPrefix + raw}
+ }
+ 
+ func parseReviewerPushOptions(options []string) (*agentcfg.ReviewerProfile, error) {
+@@ -85,12 +101,13 @@ func parseReviewerPushOptions(options []string) (*agentcfg.ReviewerProfile, erro
+ 		if p != nil || len(raw) > 1024 {
+ 			return nil, fmt.Errorf("invalid or duplicate reviewer selection push option")
+ 		}
++		raw, trial := strings.CutPrefix(raw, "!")
+ 		b, err := base64.RawURLEncoding.DecodeString(raw)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("invalid reviewer selection push option")
+ 		}
+ 		p = &agentcfg.ReviewerProfile{}
+-		if err := json.Unmarshal(b, p); err != nil {
++		if err := json.Unmarshal(b, p); err != nil || trial != (p.Pstack != nil) {
+ 			return nil, fmt.Errorf("invalid reviewer selection push option")
+ 		}
+ 		if err := p.Validate(); err != nil {
+@@ -99,3 +116,20 @@ func parseReviewerPushOptions(options []string) (*agentcfg.ReviewerProfile, erro
+ 	}
+ 	return p, nil
+ }
++
++// CheckPstack validates offline through the actual flag and receive-hook codecs.
++func CheckPstack(raw string) error {
++	cmd := newAxiRunCmd()
++	if err := cmd.ParseFlags([]string{"--pstack-profiles", raw}); err != nil {
++		return err
++	}
++	pin, err := reviewerFromFlags(cmd)
++	if err != nil {
++		return err
++	}
++	got, err := parseReviewerPushOptions(formatReviewerPushOptions(pin))
++	if err != nil || pin == nil || !got.Matches(pin) {
++		return fmt.Errorf("pstack profile round trip failed")
++	}
++	return nil
++}
+diff --git a/internal/cli/reviewer_profile_test.go b/internal/cli/reviewer_profile_test.go
+index 74a327b5..13d47fba 100644
+--- a/internal/cli/reviewer_profile_test.go
++++ b/internal/cli/reviewer_profile_test.go
+@@ -253,3 +253,22 @@ func TestReviewerAdmissionRefusesAnOlderDaemon(t *testing.T) {
+ 		t.Fatal("admission boundary was not called")
+ 	}
+ }
++
++func TestPstackWire(t *testing.T) {
++	raw := `{"agent":"codex","model":"review","effort":"high","pstack":{"repo":"r","builder":{"agent":"claude","model":"build","effort":"medium"},"prose":{"agent":"grok","model":"write","effort":"high"}}}`
++	if err := CheckPstack(raw); err != nil {
++		t.Fatal(err)
++	}
++	for _, bad := range []string{strings.Replace(raw, "medium", "", 1), strings.Replace(raw, "grok", "invalid", 1), strings.Replace(raw, "build\"", strings.Repeat("a", 257)+"\"", 1)} {
++		if CheckPstack(bad) == nil {
++			t.Fatal("accepted invalid arm")
++		}
++	}
++	cmd := newAxiRunCmd()
++	if err := cmd.ParseFlags([]string{"--pstack-profiles", raw, "--reviewer", "codex"}); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := reviewerFromFlags(cmd); err == nil {
++		t.Fatal("two reviewer choices")
++	}
++}
+diff --git a/internal/config/config.go b/internal/config/config.go
+index ac66a8f2..ae41abcf 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -1058,6 +1058,7 @@ type AutoFix struct {
+ 
+ // Config is the merged result of global + per-repo configuration.
+ type Config struct {
++	PstackProse           *ReviewAgent
+ 	ReplayGlobalYAML      []byte
+ 	ReplayRepoYAML        []byte
+ 	TrustedConfigSHA      string
+diff --git a/internal/config/reviewer_profile.go b/internal/config/reviewer_profile.go
+index 76f53ef3..585da796 100644
+--- a/internal/config/reviewer_profile.go
++++ b/internal/config/reviewer_profile.go
+@@ -40,6 +40,18 @@ func (c *Config) ApplyReviewerProfile(pin *agentcfg.ReviewerProfile) error {
+ 	if err := pin.Validate(); err != nil || pin == nil {
+ 		return err
+ 	}
++	if x := pin.Pstack; x != nil {
++		if c.QuotaRouting.Enabled || len(c.ReviewAgents) != 0 || len(c.Agents) > 1 {
++			return fmt.Errorf("pstack profiles conflict with existing routing")
++		}
++		for _, name := range []string{string(pin.Agent), string(x.Builder.Agent), string(x.Prose.Agent)} {
++			if len(c.AgentArgsOverride[name]) > 0 {
++				return fmt.Errorf("pstack profiles conflict with agent_args_override")
++			}
++		}
++		*c = *c.ForReviewAgent(ReviewAgent{Agent: x.Builder.Agent, Model: x.Builder.Model, Effort: x.Builder.Effort, Pinned: true})
++		c.PstackProse = &ReviewAgent{Agent: x.Prose.Agent, Model: x.Prose.Model, Effort: x.Prose.Effort, Pinned: true}
++	}
+ 	c.ReviewAgents = maps.Clone(c.ReviewAgents)
+ 	if c.ReviewAgents == nil {
+ 		c.ReviewAgents = make(map[string]ReviewAgent)
+diff --git a/internal/config/reviewer_profile_test.go b/internal/config/reviewer_profile_test.go
+index 21944f49..11822f7c 100644
+--- a/internal/config/reviewer_profile_test.go
++++ b/internal/config/reviewer_profile_test.go
+@@ -97,3 +97,25 @@ func TestReviewerSelectionRefusesModelOutsidePinnedGrammar(t *testing.T) {
+ 		t.Fatalf("resolve error = %v, want %q", err, want)
+ 	}
+ }
++
++func TestPstackConflicts(t *testing.T) {
++	pin := &agentcfg.ReviewerProfile{Agent: types.AgentCodex, Model: "reader", Effort: "high", Pstack: &agentcfg.PstackProfiles{
++		Repo: "repo", Builder: agentcfg.PstackArm{Agent: types.AgentClaude, Model: "builder", Effort: "medium"},
++		Prose: agentcfg.PstackArm{Agent: types.AgentGrok, Model: "writer", Effort: "low"}}}
++	for _, cfg := range []*Config{
++		{AgentArgsOverride: map[string][]string{"grok": {"--model", "other"}}},
++		{Agents: []types.AgentName{types.AgentCodex, types.AgentClaude}},
++		{ReviewAgents: map[string]ReviewAgent{RoleFixer: {Agent: types.AgentClaude}}},
++	} {
++		if cfg.ApplyReviewerProfile(pin) == nil {
++			t.Fatal("silently replaced operator routing")
++		}
++	}
++	cfg := &Config{}
++	if err := cfg.ApplyReviewerProfile(pin); err != nil {
++		t.Fatal(err)
++	}
++	if cfg.AgentProfile().Model != "builder" || cfg.ReviewAgents[RoleReviewer].Model != "reader" || cfg.PstackProse.Model != "writer" {
++		t.Fatal("cross-provider selection drift")
++	}
++}
+diff --git a/internal/daemon/daemon.go b/internal/daemon/daemon.go
+index eed008ae..c52a1503 100644
+--- a/internal/daemon/daemon.go
++++ b/internal/daemon/daemon.go
+@@ -22,6 +22,7 @@ import (
+ 	"github.com/kunchenguid/no-mistakes/internal/config"
+ 	"github.com/kunchenguid/no-mistakes/internal/custody"
+ 	"github.com/kunchenguid/no-mistakes/internal/db"
++	"github.com/kunchenguid/no-mistakes/internal/gate"
+ 	"github.com/kunchenguid/no-mistakes/internal/gatecontext"
+ 	"github.com/kunchenguid/no-mistakes/internal/git"
+ 	"github.com/kunchenguid/no-mistakes/internal/integration"
+@@ -70,6 +71,11 @@ func Run() (retErr error) {
+ 		return err
+ 	}
+ 	defer lock.Release()
++	if filepath.Base(p.Root()) == "pstack-nm" {
++		if err := gate.CheckPstackOwner(context.Background(), p); err != nil {
++			return err
++		}
++	}
+ 	bootstrapCapture, err := startBootstrapCapture(p)
+ 	if err != nil {
+ 		return fmt.Errorf("capture daemon bootstrap log: %w", err)
+@@ -1202,7 +1208,7 @@ func registerHandlers(srv *ipc.Server, mgr *RunManager, d *db.DB, shutdown func(
+ 	}
+ 
+ 	srv.Handle(ipc.MethodHealth, func(_ context.Context, _ json.RawMessage) (interface{}, error) {
+-		return &ipc.HealthResult{Status: "ok"}, nil
++		return &ipc.HealthResult{Status: "ok", TrialBuild: ipc.PstackBuild, TrialRoot: os.Getenv("NM_HOME")}, nil
+ 	})
+ 
+ 	srv.Handle(ipc.MethodScheduleRestart, func(ctx context.Context, _ json.RawMessage) (interface{}, error) {
+diff --git a/internal/daemon/manager.go b/internal/daemon/manager.go
+index 96fa57ea..e32a77bb 100644
+--- a/internal/daemon/manager.go
++++ b/internal/daemon/manager.go
+@@ -400,6 +400,16 @@ func newPipelineAgent(ctx context.Context, cfg *config.Config, evidenceRoot stri
+ 		}
+ 		roles[role] = next
+ 	}
++	if cfg.PstackProse != nil {
++		reviewer := roles[config.RoleReviewer]
++		prose, err := newReviewRoleAgent(ctx, cfg, *cfg.PstackProse, evidenceRoot, lookPath, environment)
++		if err != nil {
++			_ = primary.Close()
++			_ = reviewer.Close()
++			return nil, nil, fmt.Errorf("create pstack prose agent: %w", err)
++		}
++		return agent.WithPstackAgents(primary, reviewer, prose), record, nil
++	}
+ 	return agent.WithReviewRoles(primary, agent.ReviewRoles{
+ 		Reviewer: agent.RoundedRole{
+ 			Agent:    roles[config.RoleReviewer],
+@@ -1886,6 +1896,9 @@ func (m *RunManager) startRunWithIntentSourceLocked(ctx context.Context, repo *d
+ 		if err != nil {
+ 			return "", err
+ 		}
++		if reviewer.Pstack != nil && agentcfg.OptionalPiProfile(profiles) != nil {
++			return "", fmt.Errorf("pstack profiles conflict with a Pi override")
++		}
+ 		if err := m.validateReviewerBeforeCancel(ctx, repo, headSHA, globalCfg, reviewer); err != nil {
+ 			return "", err
+ 		}
+diff --git a/internal/daemon/reviewer_profile.go b/internal/daemon/reviewer_profile.go
+index f71fff2b..11e66ab3 100644
+--- a/internal/daemon/reviewer_profile.go
++++ b/internal/daemon/reviewer_profile.go
+@@ -14,6 +14,9 @@ import (
+ // Validate availability and trusted instruction suppression before cancellation
+ // or row creation. An unavailable explicit reviewer must never become a fallback.
+ func (m *RunManager) validateReviewerBeforeCancel(ctx context.Context, repo *db.Repo, head string, global *config.GlobalConfig, pin *agentcfg.ReviewerProfile) error {
++	if pin.Pstack != nil && pin.Pstack.Repo != repo.ID {
++		return fmt.Errorf("pstack repository mismatch")
++	}
+ 	cfg, _, err := m.effectiveConfigBeforeRun(ctx, repo, head, global, "reviewer selection")
+ 	if err != nil {
+ 		return err
+@@ -25,6 +28,13 @@ func (m *RunManager) validateReviewerAvailability(ctx context.Context, cfg *conf
+ 	if err := cfg.ApplyReviewerProfile(pin); err != nil {
+ 		return err
+ 	}
++	if pin.Pstack != nil {
++		ag, _, err := newPipelineAgent(ctx, cfg, m.paths.EvidenceRoot(cfg.Test.Evidence.LocalRoot), exec.LookPath, runenv.Overlay{}, nil)
++		if err != nil {
++			return fmt.Errorf("pstack profile unavailable: %w", err)
++		}
++		return ag.Close()
++	}
+ 	role := cfg.ForReviewAgent(cfg.ReviewAgents[config.RoleReviewer])
+ 	role.QuotaRouting.Enabled = false
+ 	ag, _, err := newConfiguredAgent(ctx, role, m.paths.EvidenceRoot(cfg.Test.Evidence.LocalRoot), exec.LookPath, runenv.Overlay{}, nil)
+@@ -38,6 +48,9 @@ func (m *RunManager) resolveReviewerProfile(ctx context.Context, repoID string,
+ 	if request == nil {
+ 		return nil, fmt.Errorf("reviewer selection is required")
+ 	}
++	if request.Pstack != nil && request.Pstack.Repo != repoID {
++		return nil, fmt.Errorf("pstack repository mismatch")
++	}
+ 	global, err := config.LoadGlobal(m.paths.ConfigFile())
+ 	if err != nil {
+ 		return nil, err
+diff --git a/internal/daemon/reviewer_profile_test.go b/internal/daemon/reviewer_profile_test.go
+index d5a4171c..19ca60d4 100644
+--- a/internal/daemon/reviewer_profile_test.go
++++ b/internal/daemon/reviewer_profile_test.go
+@@ -4,10 +4,12 @@ import (
+ 	"context"
+ 	"os"
+ 	"path/filepath"
++	"reflect"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+ 
++	"github.com/kunchenguid/no-mistakes/internal/agent"
+ 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
+ 	"github.com/kunchenguid/no-mistakes/internal/db"
+ 	"github.com/kunchenguid/no-mistakes/internal/ipc"
+@@ -284,3 +286,97 @@ func TestReviewerSelectionPrePushResolution(t *testing.T) {
+ 		})
+ 	}
+ }
++
++type pstackProbe struct{ reviewRoleProbeStep }
++
++func (s *pstackProbe) Execute(ctx *pipeline.StepContext) (*pipeline.StepOutcome, error) {
++	for _, purpose := range []string{"review", "review-coverage", "review-fix", "", "test-fix", "lint", "document", "pr-draft", "housekeeping", "ci-fix"} {
++		if _, err := ctx.RunAgentContext(ctx.Ctx, agent.RunOpts{Purpose: purpose, Prompt: "probe", CWD: ctx.WorkDir}); err != nil {
++			return nil, err
++		}
++	}
++	return &pipeline.StepOutcome{}, nil
++}
++
++func TestPstackIsolation(t *testing.T) {
++	capture := filepath.Join(t.TempDir(), "calls")
++	bin := writeCapturingPiAgent(t, t.TempDir(), capture)
++	p, d := startTestDaemonWithSteps(t, func() []pipeline.Step { return []pipeline.Step{&pstackProbe{}} })
++	if err := os.WriteFile(p.ConfigFile(), []byte("agent: pi\nagent_path_override:\n  pi: "+bin+"\nagent_config:\n  pi: {model: openai/default, effort: low}\n"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	var requests []*ipc.StartFreshRunParams
++	for _, name := range []string{"a", "b", "control"} {
++		repo, head := setupTestGitRepo(t, p, d, "trial-"+name)
++		request := &ipc.StartFreshRunParams{RepoID: repo.ID, Branch: "main", HeadSHA: head, Intent: "routing trial", LaunchNonce: name, ValidationGeneration: "gen"}
++		if name != "control" {
++			request.ReviewerProfile = &agentcfg.ReviewerProfile{Agent: types.AgentPi, Model: "openai/review-" + name, Effort: "high",
++				Pstack: &agentcfg.PstackProfiles{Repo: repo.ID,
++					Builder: agentcfg.PstackArm{Agent: types.AgentPi, Model: "openai/build-" + name, Effort: "medium"},
++					Prose:   agentcfg.PstackArm{Agent: types.AgentPi, Model: "openai/prose-" + name, Effort: "low"}}}
++		}
++		requests = append(requests, request)
++	}
++	var wg sync.WaitGroup
++	for _, request := range requests {
++		wg.Go(func() {
++			client, err := ipc.Dial(p.Socket())
++			if err != nil {
++				t.Error(err)
++				return
++			}
++			defer client.Close()
++			var result ipc.StartFreshRunResult
++			if err := client.Call(ipc.MethodStartFreshRun, request, &result); err != nil {
++				t.Error(err)
++				return
++			}
++			run := waitForRunTerminalState(t, d, result.Receipt.RunID)
++			if run.Status != types.RunCompleted || !reflect.DeepEqual(run.ReviewerProfile, request.ReviewerProfile) {
++				t.Errorf("trial %s: %v %v", request.LaunchNonce, run.Status, run.Error)
++				return
++			}
++			data, err := os.ReadFile(capture + "." + run.ID)
++			if err != nil {
++				t.Error(err)
++				return
++			}
++			calls := strings.Split(strings.TrimSpace(string(data)), "\n")
++			if len(calls) != 10 {
++				t.Errorf("unexpected calls %d", len(calls))
++				return
++			}
++			for i, role := range []string{"review", "review", "build", "build", "build", "build", "prose", "prose", "build", "build"} {
++				model := role + "-" + request.LaunchNonce
++				if request.ReviewerProfile == nil {
++					model = "default"
++				}
++				if !strings.Contains(calls[i], "--model openai/"+model+" ") {
++					t.Errorf("%d expected %s: %s", i, model, calls[i])
++				}
++			}
++		})
++	}
++	wg.Wait()
++	client, err := ipc.Dial(p.Socket())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	var result ipc.StartFreshRunResult
++	requests[0].ReviewerProfile.Pstack.Builder.Model = "openai/different"
++	if client.Call(ipc.MethodStartFreshRun, requests[0], &result) == nil {
++		t.Fatal("receipt accepted different builder")
++	}
++	if client.Call(ipc.MethodResolveReviewerProfile, &ipc.ResolveReviewerProfileParams{RepoID: requests[1].RepoID, ReviewerProfile: requests[0].ReviewerProfile}, &agentcfg.ReviewerProfile{}) == nil {
++		t.Fatal("cross-repository pin accepted")
++	}
++	var retry ipc.RerunResult
++	if err := client.Call(ipc.MethodRerun, &ipc.RerunParams{RepoID: requests[1].RepoID, Branch: "main"}, &retry); err != nil {
++		t.Fatal(err)
++	}
++	run := waitForRunTerminalState(t, d, retry.RunID)
++	if run.Status != types.RunCompleted || !reflect.DeepEqual(run.ReviewerProfile, requests[1].ReviewerProfile) {
++		t.Fatal("rerun lost routing")
++	}
++}
+diff --git a/internal/daemon/service.go b/internal/daemon/service.go
+index 59ef7fff..951145e5 100644
+--- a/internal/daemon/service.go
++++ b/internal/daemon/service.go
+@@ -296,7 +296,7 @@ func writeFileAtomic(path string, content []byte, mode os.FileMode) error {
+ // managed path (service_test.go) override serviceManagerBypassed via
+ // stubServiceRuntime.
+ func defaultServiceManagerBypassed() bool {
+-	if os.Getenv("NM_TEST_START_DAEMON") == "1" {
++	if filepath.Base(os.Getenv("NM_HOME")) == "pstack-nm" || os.Getenv("NM_TEST_START_DAEMON") == "1" {
+ 		return true
+ 	}
+ 	return testing.Testing()
+diff --git a/internal/db/export.go b/internal/db/export.go
+index 668e8fae..9a87d30b 100644
+--- a/internal/db/export.go
++++ b/internal/db/export.go
+@@ -3,9 +3,13 @@ package db
+ import (
+ 	"context"
+ 	"database/sql"
++	"encoding/hex"
+ 	"encoding/json"
++	"slices"
++
+ 	"errors"
+ 	"fmt"
++	"github.com/kunchenguid/no-mistakes/internal/types"
+ )
+ 
+ // RunExport is an explicit allowlist of local delivery facts. Do not embed
+@@ -57,6 +61,7 @@ type ExportStepSource struct {
+ }
+ 
+ type ExportRound struct {
++	ReviewBaseSHA      string     `json:"review_base_sha,omitempty"`
+ 	ID                 string     `json:"id"`
+ 	Round              int        `json:"round"`
+ 	Trigger            string     `json:"trigger"`
+@@ -145,11 +150,11 @@ func (d *DB) ExportRunFacts(ctx context.Context, runID string) (*RunExport, erro
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read export steps: %w", err)
+ 	}
+-	err = readExportRows(ctx, tx, `SELECT r.id, r.step_result_id, r.round, r.trigger_type, r.created_at, r.duration_ms, r.reviewed_head_sha, r.selection_source, r.selected_finding_ids, r.response_origin, r.repair_published FROM step_rounds r JOIN step_results s ON s.id = r.step_result_id WHERE s.run_id = ? ORDER BY s.step_order, s.id, r.round, r.id`, runID, func(row scanner) error {
++	err = readExportRows(ctx, tx, `SELECT r.id, r.step_result_id, r.round, r.trigger_type, r.created_at, r.duration_ms, r.reviewed_head_sha, r.selection_source, r.selected_finding_ids, r.response_origin, r.repair_published, CASE WHEN s.step_name='review' THEN r.findings_json END FROM step_rounds r JOIN step_results s ON s.id = r.step_result_id WHERE s.run_id = ? ORDER BY s.step_order, s.id, r.round, r.id`, runID, func(row scanner) error {
+ 		var round ExportRound
+ 		var stepID string
+-		var selected *string
+-		if err := row.Scan(&round.ID, &stepID, &round.Round, &round.Trigger, &round.CreatedAt, &round.DurationMS, &round.ReviewedHeadSHA, &round.SelectionSource, &selected, &round.ResponseOrigin, &round.RepairPublished); err != nil {
++		var selected, findings *string
++		if err := row.Scan(&round.ID, &stepID, &round.Round, &round.Trigger, &round.CreatedAt, &round.DurationMS, &round.ReviewedHeadSHA, &round.SelectionSource, &selected, &round.ResponseOrigin, &round.RepairPublished, &findings); err != nil {
+ 			return err
+ 		}
+ 		if selected != nil && *selected != "" {
+@@ -158,6 +163,9 @@ func (d *DB) ExportRunFacts(ctx context.Context, runID string) (*RunExport, erro
+ 				return fmt.Errorf("invalid selected finding IDs for round %s", round.ID)
+ 			}
+ 		}
++		if findings != nil && round.ReviewedHeadSHA != nil {
++			round.ReviewBaseSHA = verifiedReviewBase(*findings, r, stepID, *round.ReviewedHeadSHA)
++		}
+ 		i := byStep[stepID]
+ 		out.Steps[i].Rounds = append(out.Steps[i].Rounds, round)
+ 		return nil
+@@ -195,3 +203,32 @@ func readExportRows(ctx context.Context, tx *sql.Tx, query, runID string, visit
+ 	}
+ 	return rows.Err()
+ }
++
++// A first gate submission can have a zero old ref. Only expose a resolved
++// comparison commit bound to this round, never the stored findings or paths.
++func verifiedReviewBase(raw string, run *ExportRun, stepID, head string) string {
++	var record struct {
++		Scope    *types.ReviewCoverageScope `json:"review_coverage_scope"`
++		Reviewed []string                   `json:"reviewed_paths"`
++	}
++	if json.Unmarshal([]byte(raw), &record) != nil {
++		return ""
++	}
++	s := record.Scope
++	if s == nil || s.Version != 1 || s.RunID != run.ID || s.StepResultID != stepID || s.HeadSHA != head ||
++		s.RunBaseSHA != run.BaseSHA || s.SourceRoundID != "" || len(s.Paths) == 0 {
++		return ""
++	}
++	if len(s.BaseSHA) != 40 && len(s.BaseSHA) != 64 {
++		return ""
++	}
++	if _, err := hex.DecodeString(s.BaseSHA); err != nil {
++		return ""
++	}
++	slices.Sort(s.Paths)
++	slices.Sort(record.Reviewed)
++	if !slices.Equal(s.Paths, record.Reviewed) {
++		return ""
++	}
++	return s.BaseSHA
++}
+diff --git a/internal/db/pstack_custody.go b/internal/db/pstack_custody.go
+new file mode 100644
+index 00000000..295998c1
+--- /dev/null
++++ b/internal/db/pstack_custody.go
+@@ -0,0 +1,131 @@
++package db
++
++import (
++	"database/sql"
++	"errors"
++	"fmt"
++	"net/url"
++	"os"
++	"path/filepath"
++)
++
++// PstackCustody reads the registrations and the run fields that decide custody
++// from a stopped gate. It changes no file, so the caller must hold the daemon
++// lock and rule out a write-ahead log first.
++//
++// A gate from an earlier version is readable while it has every column the
++// decision needs. A table or column this version does not know means a later
++// version wrote the gate, and its rules may differ.
++func PstackCustody(path string) (repos []*Repo, runs []*Run, err error) {
++	gate, err := openImmutable(path)
++	if err != nil {
++		return nil, nil, err
++	}
++	defer func() { err = errors.Join(err, gate.Close()) }()
++	if err := knownColumns(gate); err != nil {
++		return nil, nil, err
++	}
++
++	rows, err := gate.Query(`SELECT id, working_path, upstream_url FROM repos ORDER BY id`)
++	if err != nil {
++		return nil, nil, fmt.Errorf("read gate registrations: %w", err)
++	}
++	defer rows.Close()
++	for rows.Next() {
++		r := &Repo{}
++		if err := rows.Scan(&r.ID, &r.WorkingPath, &r.UpstreamURL); err != nil {
++			return nil, nil, fmt.Errorf("read gate registrations: %w", err)
++		}
++		repos = append(repos, r)
++	}
++	if err := rows.Err(); err != nil {
++		return nil, nil, fmt.Errorf("read gate registrations: %w", err)
++	}
++
++	// Anything but an integer zero counts as an active push.
++	runRows, err := gate.Query(`SELECT id, branch, status, typeof(push_active) <> 'integer' OR push_active <> 0, custody_returned_at, submitted_head_sha,
++		head_sha, last_pushed_sha, terminal_head_verified_at FROM runs ORDER BY id`)
++	if err != nil {
++		return nil, nil, fmt.Errorf("read gate runs: %w", err)
++	}
++	defer runRows.Close()
++	for runRows.Next() {
++		r := &Run{}
++		if err := runRows.Scan(&r.ID, &r.Branch, &r.Status, &r.PushActive, &r.CustodyReturnedAt, &r.SubmittedHeadSHA,
++			&r.HeadSHA, &r.LastPushedSHA, &r.TerminalHeadVerifiedAt); err != nil {
++			return nil, nil, fmt.Errorf("read gate runs: %w", err)
++		}
++		runs = append(runs, r)
++	}
++	if err := runRows.Err(); err != nil {
++		return nil, nil, fmt.Errorf("read gate runs: %w", err)
++	}
++	return repos, runs, nil
++}
++
++func openImmutable(path string) (*sql.DB, error) {
++	name := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&immutable=1"}
++	return sql.Open("sqlite", name.String())
++}
++
++// knownColumns compares the gate with a database this version just migrated.
++func knownColumns(gate *sql.DB) error {
++	dir, err := os.MkdirTemp("", "gate-schema-")
++	if err != nil {
++		return err
++	}
++	defer os.RemoveAll(dir)
++	current, err := Open(filepath.Join(dir, "state.sqlite"))
++	if err != nil {
++		return err
++	}
++	defer current.Close()
++	known, err := tableColumns(current.sql)
++	if err != nil {
++		return err
++	}
++	found, err := tableColumns(gate)
++	if err != nil {
++		return err
++	}
++	for _, table := range []string{"repos", "runs"} {
++		if found[table] == nil {
++			return fmt.Errorf("unrecognized gate database: no %s table", table)
++		}
++	}
++	for table, columns := range found {
++		if known[table] == nil {
++			return fmt.Errorf("unrecognized gate database: a later version added %s", table)
++		}
++		for column := range columns {
++			if !known[table][column] {
++				return fmt.Errorf("unrecognized gate database: a later version added %s.%s", table, column)
++			}
++		}
++	}
++	return nil
++}
++
++// tableColumns lists real tables only, so a view cannot stand in for one.
++func tableColumns(d *sql.DB) (map[string]map[string]bool, error) {
++	rows, err := d.Query(`SELECT t.name, c.name FROM sqlite_master t, pragma_table_info(t.name) c WHERE t.type = 'table'`)
++	if err != nil {
++		return nil, fmt.Errorf("read gate database schema: %w", err)
++	}
++	defer rows.Close()
++	tables := map[string]map[string]bool{}
++	for rows.Next() {
++		var table, column string
++		if err := rows.Scan(&table, &column); err != nil {
++			return nil, fmt.Errorf("read gate database schema: %w", err)
++		}
++		if tables[table] == nil {
++			tables[table] = map[string]bool{}
++		}
++		tables[table][column] = true
++	}
++	if err := rows.Err(); err != nil {
++		return nil, fmt.Errorf("read gate database schema: %w", err)
++	}
++	return tables, nil
++}
+diff --git a/internal/db/reviewer_profile_test.go b/internal/db/reviewer_profile_test.go
+index 346a89e8..3ddf4b13 100644
+--- a/internal/db/reviewer_profile_test.go
++++ b/internal/db/reviewer_profile_test.go
+@@ -2,6 +2,7 @@ package db
+ 
+ import (
+ 	"path/filepath"
++	"strings"
+ 	"testing"
+ 
+ 	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
+@@ -79,3 +80,20 @@ func TestReviewerSelectionMigrationLeavesHistoricalRunsUnpinned(t *testing.T) {
+ 		d.Close()
+ 	}
+ }
++
++func TestPstackReviewBase(t *testing.T) {
++	raw := `{"review_coverage_scope":{"version":1,"run_id":"trial","step_result_id":"step","head_sha":"head","run_base_sha":"old","base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","paths":["a","b"]},"reviewed_paths":["b","a"]}`
++	run := &ExportRun{ID: "trial", BaseSHA: "old"}
++	if verifiedReviewBase(raw, run, "step", "head") != strings.Repeat("a", 40) {
++		t.Fatal("missing base")
++	}
++	for _, field := range []string{"trial", "step", "head", "old", strings.Repeat("a", 40), `"b","a"`, "version"} {
++		replacement := "other"
++		if field == `"b","a"` {
++			replacement = `"a"`
++		}
++		if verifiedReviewBase(strings.Replace(raw, field, replacement, 1), run, "step", "head") != "" {
++			t.Fatal("accepted mismatched " + field)
++		}
++	}
++}
+diff --git a/internal/db/run.go b/internal/db/run.go
+index b8bf08a6..5c1c1950 100644
+--- a/internal/db/run.go
++++ b/internal/db/run.go
+@@ -569,6 +569,9 @@ func (d *DB) ClaimLaunchReceiptWithDestinationAndCallerRestrictions(repoID, bran
+ 	if err != nil || existing == nil {
+ 		return nil, false, err
+ 	}
++	if !existing.ReviewerProfile.Matches(reviewer) {
++		return existing, false, nil
++	}
+ 	if restrictionsDigest != "" && existing.CallerRestrictions.Digest() != restrictionsDigest {
+ 		return nil, false, fmt.Errorf("conflicting launch_nonce: caller restrictions differ from run record")
+ 	}
+diff --git a/internal/gate/gate.go b/internal/gate/gate.go
+index 64f38403..81c6f4c7 100644
+--- a/internal/gate/gate.go
++++ b/internal/gate/gate.go
+@@ -192,37 +192,9 @@ func validateForkRouting(ctx context.Context, upstreamURL, forkURL string) error
+ // the working repo to the gate and the gate to its upstream. Every step is
+ // idempotent so this doubles as the repair path for re-running init.
+ func provisionGate(ctx context.Context, bareDir, absRoot, upstreamURL, reposDir string) error {
+-	// Create the bare repo. git init --bare is a no-op on an existing one.
+-	if err := git.InitBare(ctx, bareDir); err != nil {
+-		return fmt.Errorf("create bare repo: %w", err)
+-	}
+-	if _, err := git.RunBare(ctx, bareDir, "config", "receive.advertisePushOptions", "true"); err != nil {
+-		return fmt.Errorf("enable push options: %w", err)
+-	}
+-
+-	if err := git.RefreshManagedGateHooks(bareDir); err != nil {
+-		return fmt.Errorf("install hooks: %w", err)
+-	}
+-
+-	// Pin core.hookspath in the bare's per-worktree config so subprocess
+-	// writes to shared local config (e.g. husky during pnpm install) can't
+-	// disable the gate hook. See git.IsolateHooksPath for details.
+-	isolated, err := ensureGateHooksPathIsolation(ctx, bareDir)
+-	if err != nil {
+-		return fmt.Errorf("isolate hooks path: %w", err)
+-	}
+-	if isolated {
+-		if err := git.MarkGateConfigCurrent(bareDir); err != nil {
+-			return fmt.Errorf("stamp gate config: %w", err)
+-		}
++	if err := provisionBare(ctx, bareDir, upstreamURL); err != nil {
++		return err
+ 	}
+-
+-	// Record upstream as origin on the gate repo so gh can resolve repository
+-	// context from detached worktrees created from the gate.
+-	if err := git.EnsureRemote(ctx, bareDir, "origin", upstreamURL); err != nil {
+-		return fmt.Errorf("add gate origin remote: %w", err)
+-	}
+-
+ 	if err := ensureWorkingRemote(ctx, absRoot, bareDir, reposDir); err != nil {
+ 		return fmt.Errorf("add remote: %w", err)
+ 	}
+@@ -488,3 +460,91 @@ func reachableRunWorktree(dir string, status types.RunStatus) bool {
+ 	}
+ 	return status == types.RunPending || status == types.RunRunning
+ }
++
++// StagePstack provisions only the private generation. The wrapper switches
++// the working remote after verifying the binary, registration and hooks.
++func StagePstack(ctx context.Context, p *paths.Paths, branch string) error {
++	root, err := git.FindMainRepoRoot(".")
++	if err != nil {
++		return err
++	}
++	origin, err := git.GetRemoteURL(ctx, root, "origin")
++	if err != nil {
++		return err
++	}
++	if origin == "" || branch == "" || (origin != safeurl.Redact(origin) && !strings.HasPrefix(origin, "ssh://git@")) {
++		return fmt.Errorf("expected a default branch and credential-free origin")
++	}
++	if _, err := os.Lstat(p.DB()); !os.IsNotExist(err) {
++		return fmt.Errorf("expected an empty private generation")
++	}
++	if err := p.EnsureDirs(); err != nil {
++		return err
++	}
++	d, err := db.Open(p.DB())
++	if err != nil {
++		return err
++	}
++	defer d.Close()
++	id := repoID(root)
++	if err := provisionBare(ctx, p.RepoDir(id), origin); err != nil {
++		return err
++	}
++	_, err = d.InsertRepoWithID(id, root, origin, branch)
++	return err
++}
++
++func provisionBare(ctx context.Context, bareDir, upstreamURL string) error {
++	// Create the bare repo. git init --bare is a no-op on an existing one.
++	if err := git.InitBare(ctx, bareDir); err != nil {
++		return fmt.Errorf("create bare repo: %w", err)
++	}
++	if _, err := git.RunBare(ctx, bareDir, "config", "receive.advertisePushOptions", "true"); err != nil {
++		return fmt.Errorf("enable push options: %w", err)
++	}
++
++	if err := git.RefreshManagedGateHooks(bareDir); err != nil {
++		return fmt.Errorf("install hooks: %w", err)
++	}
++
++	// Pin core.hookspath in the bare's per-worktree config so subprocess
++	// writes to shared local config (e.g. husky during pnpm install) can't
++	// disable the gate hook. See git.IsolateHooksPath for details.
++	isolated, err := ensureGateHooksPathIsolation(ctx, bareDir)
++	if err != nil {
++		return fmt.Errorf("isolate hooks path: %w", err)
++	}
++	if isolated {
++		if err := git.MarkGateConfigCurrent(bareDir); err != nil {
++			return fmt.Errorf("stamp gate config: %w", err)
++		}
++	}
++
++	// Record upstream as origin on the gate repo so gh can resolve repository
++	// context from detached worktrees created from the gate.
++	if err := git.EnsureRemote(ctx, bareDir, "origin", upstreamURL); err != nil {
++		return fmt.Errorf("add gate origin remote: %w", err)
++	}
++
++	return nil
++}
++
++// CheckPstackOwner also rejects a retained generation after a rollback.
++func CheckPstackOwner(ctx context.Context, p *paths.Paths) error {
++	d, err := db.OpenReadOnly(p.DB())
++	if err != nil {
++		return err
++	}
++	defer d.Close()
++	repos, err := d.GetRepos()
++	if err != nil || len(repos) != 1 {
++		return fmt.Errorf("expected one managed registration")
++	}
++	r := repos[0]
++	config := filepath.Join(r.WorkingPath, ".git", "config")
++	url, err := git.Run(ctx, r.WorkingPath, "config", "--file", config, "--get-all", "remote.no-mistakes.url")
++	if err != nil || url != p.RepoDir(r.ID) || r.ID != repoID(r.WorkingPath) {
++		return fmt.Errorf("inactive managed generation")
++	}
++	return nil
++}
+diff --git a/internal/git/hook.go b/internal/git/hook.go
+index 94b72964..ec93eadf 100644
+--- a/internal/git/hook.go
++++ b/internal/git/hook.go
+@@ -33,8 +33,13 @@ func preReceiveHookScript(command string) string {
+ # no-mistakes pre-receive hook
+ # Authorize the pushing process before any managed gate ref changes.
+ NM_BIN=` + shellSingleQuote(command) + `
+-if [ ! -f "$NM_BIN" ]; then
+-  NM_BIN="$(command -v no-mistakes 2>/dev/null || echo no-mistakes)"
++case "$NM_BIN" in
++  /*) ;;
++  *) echo "pstack trial requires an absolute hook executable" >&2; exit 1 ;;
++esac
++if [ ! -f "$NM_BIN" ] || [ ! -x "$NM_BIN" ]; then
++  echo "pstack trial executable missing; restore the private build" >&2
++  exit 1
+ fi
+ GATE_DIR=$(git rev-parse --absolute-git-dir 2>/dev/null || :)
+ # Git for Windows reports the native drive form (C:/Users/...); keep it, since
+@@ -140,8 +145,13 @@ func postReceiveHookScript(command string) string {
+ # surfaced on stderr (so the pushing client sees them) and appended to
+ # notify-push.log inside the bare repo for later inspection.
+ NM_BIN=` + shellSingleQuote(command) + `
+-if [ ! -f "$NM_BIN" ]; then
+-  NM_BIN="$(command -v no-mistakes 2>/dev/null || echo no-mistakes)"
++case "$NM_BIN" in
++  /*) ;;
++  *) echo "pstack trial requires an absolute hook executable" >&2; exit 1 ;;
++esac
++if [ ! -f "$NM_BIN" ] || [ ! -x "$NM_BIN" ]; then
++  echo "pstack trial executable missing; restore the private build" >&2
++  exit 1
+ fi
+ # Resolve the bare repo dir explicitly. Git can invoke this hook from a cwd
+ # whose pwd collapses to "." (issue #269), which would pass "--gate ." and be
+diff --git a/internal/git/hook_test.go b/internal/git/hook_test.go
+index cc4ef5d5..b64731c3 100644
+--- a/internal/git/hook_test.go
++++ b/internal/git/hook_test.go
+@@ -126,9 +126,7 @@ func TestPostReceiveHookScript(t *testing.T) {
+ 	if !strings.Contains(script, "\"$NM_BIN\" daemon notify-push") {
+ 		t.Fatal("hook should execute the embedded binary path")
+ 	}
+-	if !strings.Contains(script, "command -v no-mistakes") {
+-		t.Fatal("hook should fall back to PATH when baked-in path doesn't exist")
+-	}
++	// TestPstackNoHookFallback exercises the private executable requirement.
+ 	if strings.Contains(script, ">/dev/null 2>&1 || true") {
+ 		t.Fatal("hook should not silently swallow notify-push errors (issue #122)")
+ 	}
+@@ -1035,3 +1033,26 @@ func TestInstallPostReceiveHookCreatesDir(t *testing.T) {
+ 		t.Fatalf("hook file not found: %v", err)
+ 	}
+ }
++
++func TestPstackNoHookFallback(t *testing.T) {
++	if runtime.GOOS == "windows" {
++		t.Skip("POSIX hooks")
++	}
++	dir := t.TempDir()
++	if err := os.WriteFile(filepath.Join(dir, "no-mistakes"), []byte("#!/bin/sh\ntouch wrong-daemon\n"), 0755); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
++	missing := filepath.Join(dir, "removed")
++	for _, script := range []string{preReceiveHookScript(missing), postReceiveHookScript(missing)} {
++		cmd := exec.Command("sh", "-c", script)
++		cmd.Dir = dir
++		cmd.Stdin = strings.NewReader("old new refs/heads/topic\n")
++		if err := cmd.Run(); err == nil {
++			t.Fatal("missing private executable accepted")
++		}
++		if _, err := os.Stat(filepath.Join(dir, "wrong-daemon")); !os.IsNotExist(err) {
++			t.Fatal("used PATH fallback")
++		}
++	}
++}
+diff --git a/internal/ipc/protocol.go b/internal/ipc/protocol.go
+index 9ddbcf51..98d01fd5 100644
+--- a/internal/ipc/protocol.go
++++ b/internal/ipc/protocol.go
+@@ -582,9 +582,14 @@ type AdmitPushResult struct {
+ 	Context           GateContextResult `json:"context"`
+ }
+ 
++// PstackBuild is the wrapper cache key set at build time.
++var PstackBuild string
++
+ // HealthResult confirms the daemon is alive.
+ type HealthResult struct {
+-	Status string `json:"status"`
++	TrialBuild string `json:"pstack_build,omitempty"`
++	TrialRoot  string `json:"pstack_root,omitempty"`
++	Status     string `json:"status"`
+ }
+ 
+ // ShutdownResult confirms shutdown was initiated.
+diff --git a/internal/paths/paths.go b/internal/paths/paths.go
+index 444e8a6a..963bec39 100644
+--- a/internal/paths/paths.go
++++ b/internal/paths/paths.go
+@@ -61,6 +61,21 @@ func ForGate(gatePath string) (*Paths, error) {
+ 	return &Paths{root: filepath.Dir(reposDir)}, nil
+ }
+ 
++// CheckTrialRoot rejects a different gate or daemon even under a path alias.
++func CheckTrialRoot(candidate string) error {
++	root := os.Getenv("NM_HOME")
++	name := filepath.Base(filepath.Clean(root))
++	if !filepath.IsAbs(root) || (name != "pstack-nm-trial" && name != "pstack-nm") || !filepath.IsAbs(candidate) {
++		return fmt.Errorf("private pstack build requires its own absolute NM_HOME")
++	}
++	resolved, err := filepath.EvalSymlinks(root)
++	other, otherErr := filepath.EvalSymlinks(candidate)
++	if err != nil || otherErr != nil || filepath.Base(resolved) != name || resolved != other {
++		return fmt.Errorf("pstack trial root missing or mismatched")
++	}
++	return nil
++}
++
+ // WithRoot returns Paths rooted at a custom directory (for testing).
+ func WithRoot(root string) *Paths {
+ 	return &Paths{root: root}
+diff --git a/internal/pipeline/executor.go b/internal/pipeline/executor.go
+index 2a07087c..4d3553ad 100644
+--- a/internal/pipeline/executor.go
++++ b/internal/pipeline/executor.go
+@@ -139,6 +139,7 @@ type Executor struct {
+ 	// wherever e.waiting is.
+ 	waitingFindings     string
+ 	waitingStepResultID string
++	waitingRunID        string
+ 	// waitingRoundID is the round the parked gate belongs to. The response path
+ 	// records the decision against it before the caller is told what was
+ 	// recorded, so an echo never claims a decision that is not durable.
+@@ -438,6 +439,13 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
+ 		}
+ 		response.approvalOverride = unresolved
+ 	}
++	if action == types.ActionApprove && strings.TrimSpace(approvalReason) == "" && ApprovalIsTestException(step, e.waitingFindings, response.approvalOverride) {
++		e.mu.Unlock()
++		return RespondDispositions{}, &RespondRefusal{
++			Message: "approving this Test step records a Test exception, which needs the operator's reason",
++			Help:    fmt.Sprintf("The gate is still parked: run `no-mistakes axi respond --run %s --step test --action approve --reason \"<the operator's reason>\"`, or use fix, skip, or abort.", e.waitingRunID),
++		}
++	}
+ 	dispositions := RespondDispositions{}
+ 	if action == types.ActionFix {
+ 		// Validate against the parked gate while the mutex still holds it: the
+@@ -597,6 +605,16 @@ func (e *Executor) RespondWithOverrides(step types.StepName, action types.Approv
+ 	return dispositions, nil
+ }
+ 
++// ApprovalIsTestException reports whether approving step with these findings
++// and this verified override records a Test exception.
++func ApprovalIsTestException(step types.StepName, findingsJSON, override string) bool {
++	record := db.StepResult{StepName: step, Status: types.StepStatusCompleted, OverrideReason: &override, ApprovalReason: new(string)}
++	if findingsJSON != "" {
++		record.FindingsJSON = &findingsJSON
++	}
++	return record.TestOverrideReason() != ""
++}
++
+ // roundsForFixValidation loads this step's earlier rounds for a fix response's
+ // validation. It fails closed for the same reason splitFixResponse refuses an
+ // unreadable gate payload: a response validated without the earlier decisions
+@@ -1089,6 +1107,7 @@ func (e *Executor) Resume(ctx context.Context, run *db.Run, repo *db.Repo, workD
+ 	e.waitingRedispatched = false
+ 	e.waitingFindings = gate.findings
+ 	e.waitingStepResultID = gate.stepResult.ID
++	e.waitingRunID = run.ID
+ 	e.waitingRoundID = gate.lastRoundID
+ 	e.mu.Unlock()
+ 	e.emitStepEventWithFindingsAndError(
+@@ -2169,6 +2188,7 @@ rounds:
+ 			e.waitingRedispatched = redispatched
+ 			e.waitingFindings = effectiveFindings
+ 			e.waitingStepResultID = sr.ID
++			e.waitingRunID = run.ID
+ 			e.waitingRoundID = currentRoundID
+ 			e.mu.Unlock()
+ 
+diff --git a/internal/pipeline/steps/document.go b/internal/pipeline/steps/document.go
+index 93783d91..f9b905c8 100644
+--- a/internal/pipeline/steps/document.go
++++ b/internal/pipeline/steps/document.go
+@@ -1,12 +1,17 @@
+ package steps
+ 
+ import (
++	"crypto/sha256"
+ 	"encoding/json"
+ 	"fmt"
++	"os"
++	"path/filepath"
++	"slices"
+ 	"strings"
+ 
+ 	"github.com/kunchenguid/no-mistakes/internal/agent"
+ 	"github.com/kunchenguid/no-mistakes/internal/git"
++	"github.com/kunchenguid/no-mistakes/internal/paths"
+ 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+ 	"github.com/kunchenguid/no-mistakes/internal/types"
+ )
+@@ -124,6 +129,10 @@ func (s *DocumentStep) Execute(sctx *pipeline.StepContext) (*pipeline.StepOutcom
+ 		return &pipeline.StepOutcome{}, nil
+ 	}
+ 
++	if !sctx.Fixing && pstackDocsCovered(sctx, baseSHA) {
++		sctx.Log("pstack: documentation impact covered for this revision; lint remains separate")
++		return &pipeline.StepOutcome{}, nil
++	}
+ 	if combinedLint {
+ 		sctx.Log("housekeeping: updating documentation and linting in one pass...")
+ 	} else {
+@@ -384,3 +393,79 @@ func extractDocumentSummary(raw []byte, fallback string) string {
+ 	}
+ 	return fallback
+ }
++
++// Only an operator-selected receipt outside the checkout can suppress the
++// Document agent. A changed base, fix or lost attestation restores normal work.
++func pstackDocsCovered(sctx *pipeline.StepContext, base string) bool {
++	run := sctx.Run
++	pin := run.ReviewerProfile
++	if pin == nil || pin.Pstack == nil || pin.Pstack.DocsSHA256 == "" {
++		return false
++	}
++	root := os.Getenv("NM_HOME")
++	if paths.CheckTrialRoot(root) != nil || pin.Pstack.Repo != run.RepoID || filepath.Base(run.RepoID) != run.RepoID ||
++		run.ReviewApprovedHeadSHA == nil || *run.ReviewApprovedHeadSHA != run.HeadSHA ||
++		run.SubmittedHeadSHA == nil || *run.SubmittedHeadSHA != run.HeadSHA {
++		return false
++	}
++	root, _ = filepath.EvalSymlinks(root)
++	path := filepath.Join(root, "pstack-docs", run.RepoID+".json")
++	resolved, err := filepath.EvalSymlinks(path)
++	if err != nil || resolved != path {
++		return false
++	}
++	info, err := os.Stat(path)
++	if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 {
++		return false
++	}
++	data, err := os.ReadFile(path)
++	if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != pin.Pstack.DocsSHA256 {
++		return false
++	}
++	var d struct {
++		Repo, Base, Head, Author, Result, Evidence string
++		Paths                                      []string
++		Review                                     *struct{ Reviewer, Verdict, Evidence string }
++	}
++	dec := json.NewDecoder(strings.NewReader(string(data)))
++	dec.DisallowUnknownFields()
++	if !json.Valid(data) || dec.Decode(&d) != nil || d.Repo != run.RepoID || d.Head != run.HeadSHA || d.Base != base ||
++		strings.TrimSpace(d.Author) == "" || strings.TrimSpace(d.Evidence) == "" {
++		return false
++	}
++	if d.Result == "independent review required" {
++		if d.Review == nil || d.Review.Verdict != "pass" || strings.TrimSpace(d.Review.Evidence) == "" ||
++			strings.TrimSpace(d.Review.Reviewer) == "" || strings.EqualFold(strings.TrimSpace(d.Review.Reviewer), strings.TrimSpace(d.Author)) {
++			return false
++		}
++	} else if d.Result != "independent review not required" || d.Review != nil {
++		return false
++	}
++	status, err := git.Run(sctx.Ctx, sctx.WorkDir, "status", "--porcelain", "--untracked-files=all")
++	if err != nil || status != "" {
++		return false
++	}
++	changed, err := git.Run(sctx.Ctx, sctx.WorkDir, "diff", "--name-only", "--no-renames", "-z", base+".."+run.HeadSHA)
++	if err != nil || changed == "" {
++		return false
++	}
++	files := strings.Split(strings.TrimSuffix(changed, "\x00"), "\x00")
++	slices.Sort(files)
++	slices.Sort(d.Paths)
++	if !slices.Equal(files, d.Paths) {
++		return false
++	}
++	if d.Review == nil {
++		for _, file := range files {
++			lower := strings.ToLower(file)
++			switch filepath.Ext(lower) {
++			case ".md", ".mdx", ".rst", ".adoc":
++				return false
++			}
++			if strings.Contains("/"+lower, "/docs/") || strings.HasPrefix(filepath.Base(lower), "readme") {
++				return false
++			}
++		}
++	}
++	return true
++}
+diff --git a/internal/pipeline/steps/document_test.go b/internal/pipeline/steps/document_test.go
+index 1b504681..d1299066 100644
+--- a/internal/pipeline/steps/document_test.go
++++ b/internal/pipeline/steps/document_test.go
+@@ -2,14 +2,18 @@ package steps
+ 
+ import (
+ 	"context"
++	"crypto/sha256"
+ 	"encoding/json"
++	"fmt"
+ 	"os"
+ 	"path/filepath"
++	"slices"
+ 	"strings"
+ 	"testing"
+ 	"time"
+ 
+ 	"github.com/kunchenguid/no-mistakes/internal/agent"
++	"github.com/kunchenguid/no-mistakes/internal/agentcfg"
+ 	"github.com/kunchenguid/no-mistakes/internal/config"
+ 	"github.com/kunchenguid/no-mistakes/internal/paths"
+ 	"github.com/kunchenguid/no-mistakes/internal/pipeline"
+@@ -650,3 +654,113 @@ func TestDocumentStep_SuccessfulReturnAfterTimeoutFailsWithoutCommit(t *testing.
+ 		t.Fatalf("HEAD = %s, want unchanged %s", got, headSHA)
+ 	}
+ }
++
++func TestPstackDocument(t *testing.T) {
++	root := filepath.Join(t.TempDir(), "pstack-nm-trial")
++	folder := filepath.Join(root, "pstack-docs")
++	if err := os.MkdirAll(folder, 0700); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("NM_HOME", root)
++	dir, base, head := setupGitRepo(t)
++	gitCmd(t, dir, "checkout", "--detach", head)
++	var calls []string
++	ag := &mockAgent{name: "test", runFn: func(ctx context.Context, opts agent.RunOpts) (*agent.Result, error) {
++		calls = append(calls, opts.Purpose)
++		return &agent.Result{Output: json.RawMessage(`{"findings":[],"summary":"checked"}`)}, nil
++	}}
++	s := newTestContextWithDBRecords(t, ag, dir, base, head, config.Commands{})
++	s.Shared = &pipeline.RunShared{}
++	run := s.Run
++	run.ReviewApprovedHeadSHA = &head
++	run.SubmittedHeadSHA = &head
++	x := &agentcfg.PstackProfiles{Repo: run.RepoID}
++	run.ReviewerProfile = &agentcfg.ReviewerProfile{Pstack: x}
++	file := filepath.Join(folder, x.Repo+".json")
++	save := func(d map[string]any) {
++		raw, err := json.Marshal(d)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if err := os.WriteFile(file, raw, 0600); err != nil {
++			t.Fatal(err)
++		}
++		x.DocsSHA256 = fmt.Sprintf("%x", sha256.Sum256(raw))
++	}
++	receipt := func() map[string]any {
++		return map[string]any{"repo": x.Repo, "base": base, "head": head, "author": "writer", "paths": []string{"feature.txt"}, "result": "independent review not required", "evidence": "reader workflow unchanged"}
++	}
++	for _, key := range []string{"repo", "base", "head", "paths", "result", "evidence", "author"} {
++		d := receipt()
++		delete(d, key)
++		save(d)
++		if pstackDocsCovered(s, base) {
++			t.Fatal("incomplete", key)
++		}
++	}
++	d := receipt()
++	d["result"] = "independent review required"
++	review := map[string]string{"reviewer": "writer", "verdict": "pass", "evidence": "checked example"}
++	d["review"] = review
++	save(d)
++	if pstackDocsCovered(s, base) {
++		t.Fatal("self review accepted")
++	}
++	review["reviewer"] = "reader"
++	save(d)
++	if !pstackDocsCovered(s, base) {
++		t.Fatal("independent review not recognized")
++	}
++	review["verdict"] = "unverified"
++	save(d)
++	if pstackDocsCovered(s, base) {
++		t.Fatal("unverified review accepted")
++	}
++	save(receipt())
++	if pstackDocsCovered(s, head) {
++		t.Fatal("base changed")
++	}
++	run.HeadSHA = base
++	if pstackDocsCovered(s, base) {
++		t.Fatal("head changed")
++	}
++	run.HeadSHA = head
++	run.ReviewApprovedHeadSHA = nil
++	if pstackDocsCovered(s, base) {
++		t.Fatal("review absent")
++	}
++	run.ReviewApprovedHeadSHA = &head
++	if err := os.WriteFile(filepath.Join(dir, "untracked"), []byte("x"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if pstackDocsCovered(s, base) {
++		t.Fatal("dirty tree")
++	}
++	if err := os.Remove(filepath.Join(dir, "untracked")); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := (&DocumentStep{}).Execute(s); err != nil {
++		t.Fatal(err)
++	}
++	if len(calls) != 0 {
++		t.Fatalf("duplicate documentation call: %v", calls)
++	}
++	if _, err := (&LintStep{}).Execute(s); err != nil {
++		t.Fatal(err)
++	}
++	if !slices.Equal(calls, []string{"lint"}) {
++		t.Fatalf("expected one standalone lint: %v", calls)
++	}
++	if err := os.WriteFile(file, []byte("{}"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := (&DocumentStep{}).Execute(s); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := (&LintStep{}).Execute(s); err != nil {
++		t.Fatal(err)
++	}
++	if !slices.Equal(calls, []string{"lint", "housekeeping"}) {
++		t.Fatalf("expected combined fallback: %v", calls)
++	}
++}
+diff --git a/internal/tui/view.go b/internal/tui/view.go
+index ceb9dfe0..363811b3 100644
+--- a/internal/tui/view.go
++++ b/internal/tui/view.go
+@@ -108,7 +108,11 @@ func (m Model) View() string {
+ 		visibleErr = reviewErr
+ 	}
+ 	if visibleErr != nil {
+-		appendExtraSection(renderErrorBox(visibleErr, rightWidth))
++		errorBox := renderErrorBox(visibleErr, rightWidth)
++		extraSections = append(extraSections, errorBox)
++		if contentBudget > 0 {
++			contentBudget = max(0, contentBudget-lipgloss.Height(errorBox))
++		}
+ 	}
+ 	if m.syncConfirm && m.branchSync != nil {
+ 		extraSections = append(extraSections, renderSyncConfirmation(*m.branchSync, rightWidth))
